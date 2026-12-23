@@ -130,6 +130,8 @@ class Scene:
         self.m, self.st = m, st
         self.sgn = -1.0 if flip else 1.0
         self.zref = st.level_z(ref) if ref else 0.0
+        if outline is None and getattr(solver, "box", None) is not None:
+            outline = box(*solver.box)
         if outline is None:
             (x0, y0), (x1, y1) = m.nodes.min(0), m.nodes.max(0)
             outline = box(x0 - 0.5 * MM, y0 - 0.5 * MM, x1 + 0.5 * MM, y1 + 0.5 * MM)
@@ -228,6 +230,15 @@ class Scene:
                                    a=(np.asarray(p.point(0, e)) / MM).round(4).tolist(),
                                    b=(np.asarray(p.point(0, -e)) / MM).round(4).tolist(),
                                    ref=(np.asarray(p.ref) / MM).round(4).tolist(), w=round(p.width / MM, 4)))
+        for ip in getattr(m.layout, "internal_ports", []):
+            if ip["kind"] == "box":  # delta gap between the copper and a shielding-box wall
+                x, y = ip["at"]
+                e = ip["width"] / 2
+                d = (0, e) if min(abs(x - self.sol.box[0]), abs(x - self.sol.box[2])) < 1e-3 * ip["width"] else (e, 0)
+                self.ports.append(dict(name=ip["name"], layer=ip["layer"], z=self.zd(st.level_z(ip["layer"])),
+                                       a=[round((x + d[0]) / MM, 4), round((y + d[1]) / MM, 4)],
+                                       b=[round((x - d[0]) / MM, 4), round((y - d[1]) / MM, 4)],
+                                       ref=[round(x / MM, 4), round(y / MM, 4)], w=round(ip["width"] / MM, 4)))
         self.parts = []
         for q in getattr(m.layout, "lumped", []):
             val = solver.values.get(q.name, q.value) if hasattr(solver, "values") else q.value
@@ -255,6 +266,11 @@ class Scene:
         self.bounds = [float(v) for v in (*self._xy_bounds(),)]
         lv = [self.zd(st.level_z(n)) for n in m.layer_names] + [p["z"] for p in self.planes]
         self.zrange = [min(lv), max(lv)] if lv else [min(zs_all), max(zs_all)]
+        self.box = None  # shielding box: PEC walls over the whole stack, PEC floor, PEC or open top
+        if getattr(solver, "box", None) is not None:
+            self.zrange = [min(zs_all), max(zs_all)]
+            self.box = dict(xy=[round(c / MM, 4) for c in solver.box], z0=zs_all[0], z1=zs_all[-1],
+                            top=st.top)
 
     def zd(self, z):
         return round(self.sgn * (z - self.zref) / MM, 6)
@@ -284,7 +300,7 @@ class Scene:
             c["note"] = (part_notes or {}).get(c["name"], "")
         return dict(title=title, subtitle=subtitle, notes=list(notes), focus=foc, bounds=self.bounds,
                     zrange=self.zrange, layers=self.layers, walls=self.walls, planes=self.planes, pmeshes=self.pmeshes,
-                    board=self.board,
+                    board=self.board, box=self.box,
                     ports=self.ports, parts=self.parts, flip=self.sgn < 0)
 
 

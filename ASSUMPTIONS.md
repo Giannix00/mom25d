@@ -7,7 +7,7 @@ another solver: a difference may be one of these, not an error. Things that fail
 ## Geometry and stack
 
 - **Laterally infinite layers.** Every dielectric layer, the ground plane and every inner plane extend to infinity.
-  There are no board edges, no side walls and no enclosure: power that leaves the modelled copper (surface waves,
+  Unless a shielding box is set (`Layout.add_box`), there are no board edges, no side walls and no enclosure: power that leaves the modelled copper (surface waves,
   parallel-plate waves between planes, radiation) never comes back. Board-edge and cavity resonances do not exist (D18).
 - **PEC ground at the bottom** of the stack (z = 0). Inner planes are PEC sheets of zero thickness (a foil is one
   plane at its top face; D33); the top is air (open) or a PEC cover.

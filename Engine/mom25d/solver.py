@@ -122,7 +122,7 @@ def via_inductance(vias, h, k=0.0, spans=None):
     return L
 
 
-def via_impedance(vias, spans, omega, sections, open_seg=None):
+def via_impedance(vias, spans, omega, sections, open_seg=None, box=None):
     """Impedance matrix [ohm] of the vertical via currents (vector-potential
     part), for via segments in a stack split into sections by PEC planes.
 
@@ -150,6 +150,9 @@ def via_impedance(vias, spans, omega, sections, open_seg=None):
     plates around it), so it is not split per section: quasi-static partial
     inductance over its whole span with an image in the plane below it,
     coupled only to other such segments (decision 36).
+
+    box : BoxedGreens of a shielding box: the TEM kernel becomes the box's (mode sum, with its resonances),
+    evanescent and quasi-static parts add the nearest images in the side walls.
     """
     xy = np.array([v.xy for v in vias], float).reshape(-1, 2)
     rho = np.linalg.norm(xy[:, None] - xy[None], axis=-1)
@@ -163,6 +166,7 @@ def via_impedance(vias, spans, omega, sections, open_seg=None):
     nv = len(spans)
     Z = np.zeros((nv, nv), complex)
     op = np.zeros(nv, bool) if open_seg is None else np.asarray(open_seg, bool)
+    images = [] if box is None else box.image_offsets(xy, 1)
     for zb, zt, k in sections:
         a1 = np.clip(spans[:, 0], zb, zt) - zb  # piece in local coordinates
         a2 = np.clip(spans[:, 1], zb, zt) - zb
@@ -175,10 +179,16 @@ def via_impedance(vias, spans, omega, sections, open_seg=None):
             p1, p2 = a1[:, None], a2[:, None]
             q1, q2 = a1[None, :], a2[None, :]
             L = _filament_mutual_z(p1, p2, q1, q2, r) + _filament_mutual_z(p1, p2, -q2, -q1, r)
+            for sg, ri in images:
+                ri = ri[np.ix_(on, on)]
+                L = L + sg * (_filament_mutual_z(p1, p2, q1, q2, ri) + _filament_mutual_z(p1, p2, -q2, -q1, ri))
             Zs = 1j * omega * L
         else:
             la = a2 - a1
-            Zs = omega * MU0 / (4 * d) * np.outer(la, la) * hankel2(0, k * r)
+            if box is None:
+                Zs = omega * MU0 / (4 * d) * np.outer(la, la) * hankel2(0, k * r)
+            else:
+                Zs = 1j * omega * MU0 / d * np.outer(la, la) * box.tem(k, xy[on], r)
             nmax = int(np.ceil(40 * d / (np.pi * r.min()))) + 1
             n = np.arange(1, nmax + 1)
             kn = n * np.pi / d
@@ -186,6 +196,8 @@ def via_impedance(vias, spans, omega, sections, open_seg=None):
             if np.abs(c).max() > 1e-12 * d:  # pieces filling the gap have no TM_n part
                 qn = np.sqrt(kn**2 - k**2 + 0j)
                 K = kv(0, np.multiply.outer(r, qn))
+                for sg, ri in images:
+                    K = K + sg * kv(0, np.multiply.outer(ri[np.ix_(on, on)], qn))
                 Zs = Zs + 1j * omega * MU0 / (np.pi * d) * np.einsum("ijn,in,jn->ij", K, c, c)
         Z[np.ix_(on, on)] += Zs
     o = np.nonzero(op)[0]
@@ -322,6 +334,7 @@ class AssemblyGeometry:
                  section=None, blocks=True, walls=None):
         V, A = mesh.verts, mesh.area
         self.walls = walls  # wall_impedance(mesh, stack) for thick metal
+        self.tri_layer = mesh.tri_layer
         self.nt, self.nb = nt, nb = len(A), mesh.n_basis
         self.V = V
         self.qpts = qpts = quad_points(V, TRI7_BARY)  # (Nt,7,2)
@@ -469,12 +482,19 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
     if nv:
         IVpad = np.zeros((geom.pad_tris.size, nt), complex)
 
+    from .box import BoxedGreens, add_box_terms
+
+    boxed = isinstance(greens, BoxedGreens)
+    if boxed and not _fast.ENABLED:
+        raise RuntimeError("a shielding box needs numba (pip install mom25d[fast])")
     if _fast.ENABLED:
         alltri = np.arange(nt)
     for lt, pb, r, groups, wo, Xw in geom.blocks:
         npb = pb.size
         if _fast.ENABLED:
             vals, IV = _fast.chunk_vals(greens, lt, pb, r, groups, wo, V, cA, cV, alltri, omega, jwmu, inv_jwe)
+            if boxed:
+                add_box_terms(vals, IV, geom, greens, lt, pb, near_factor, far_factor)
             _fast.scatter(Zb, vals, b[pb], b)
             if nv:
                 pos = geom.pad_pos[pb]
@@ -541,8 +561,12 @@ def _via_blocks(geom, greens, IVpad, zs=0.0):
     # + surface wave) acting on its non-neutral layer charges would be a
     # spurious ~0.1 ohm radiation resistance per via (neutral RWG charges
     # cancel it exactly, so only via-via pairs carry it): remove it.
+    # In a box there is no such constant: walls and mode sum make it exact (lossless box: Z purely reactive).
+    from .box import BoxedGreens
+
+    box = greens if isinstance(greens, BoxedGreens) else None
     im0 = {}
-    for k, ek in enumerate(geom.via_ends):
+    for k, ek in enumerate(geom.via_ends if box is None else []):
         for m, em in enumerate(geom.via_ends):
             acc = 0.0
             for la, sa in ek:
@@ -554,12 +578,14 @@ def _via_blocks(geom, greens, IVpad, zs=0.0):
                     acc += sa * sb * im0[la, lb]
             Zvv[k, m] -= inv_jwe * 1j * acc
     if geom.via_spans is None:
+        if box is not None:
+            raise ValueError("vias in a shielding box need a Stackup with level heights")
         Zvv += jwmu / MU0 * via_inductance(geom.vias, greens.h)
         lengths = np.full(nv, greens.h)
     else:
         vs = getattr(greens, "via_sections", None)
         sections = vs() if vs is not None else [(0.0, greens.h, None)]
-        Zvv += via_impedance(geom.vias, geom.via_spans, omega, sections, getattr(geom, "via_open", None))
+        Zvv += via_impedance(geom.vias, geom.via_spans, omega, sections, getattr(geom, "via_open", None), box)
         lengths = np.array([z1 - z0 for z0, z1 in geom.via_spans])
     if zs:
         Zvv += np.diag([zs * l / (np.pi * v.drill) for l, v in zip(lengths, geom.vias)])
@@ -826,6 +852,18 @@ class Solver:
         if missing:
             raise ValueError(f"layout planes {missing} are not planes of the stackup {list(st.planes)}")
         # one dielectric with copper on top: the original single-slab kernels
+        self.box = getattr(mesh, "box", None)
+        if self.box is not None:
+            if getattr(mesh, "n_ap", 0) or any(v.antipad for v in mesh.vias) or getattr(mesh, "n_walls", 0):
+                raise NotImplementedError("shielding box with plane openings, antipads or thick metal")
+            if method == "hmatrix":
+                raise NotImplementedError("shielding box: dense solver only")
+            method = "dense"
+            a, b = self.box[2] - self.box[0], self.box[3] - self.box[1]
+            v = mesh.verts
+            self._box_reach = 1.05 + np.linalg.norm(v - np.roll(v, 1, axis=1), axis=-1).max() / min(a, b)
+            if self._box_reach > 1.3:
+                raise ValueError("shielding box: mesh cells must be smaller than 1/4 of the box (max_cell)")
         self.single = len(st.layers) == 1 and st.top == "air" and mesh.layer_names == ["top"]
         self.zl = np.array([st.level_z(n) for n in mesh.layer_names])
         self.thick = {}  # thick metal: mesh layer index -> copper thickness [m]
@@ -860,7 +898,7 @@ class Solver:
         if self.iports:
             names = [q.name for q in self.lumped]
             V = mesh.internal_port_vectors()
-            extra = [k for k, ip in enumerate(self.iports) if ip["kind"] == "via"]
+            extra = [k for k, ip in enumerate(self.iports) if ip["kind"] != "gap"]
             if extra:
                 self.Lm = V[:, extra] if self.Lm is None else np.hstack([self.Lm, V[:, extra]])
             col = {k: len(names) + i for i, k in enumerate(extra)}
@@ -879,6 +917,8 @@ class Solver:
         self.z0_fixed = None if z0 is None else np.asarray(z0, float)
         v = mesh.nodes
         self.rho_max = 1.02 * np.hypot(*(v.max(0) - v.min(0)))
+        if self.box is not None:  # images: up to the box diagonal plus a cell
+            self.rho_max = 1.1 * np.hypot(self.box[2] - self.box[0], self.box[3] - self.box[1])
         self.verbose = verbose
         if v_weight is None and getattr(mesh, "n_ap", 0):
             # plane apertures: the line voltage ignores the aperture field and is not
@@ -917,6 +957,14 @@ class Solver:
         return per[m.edge_layer], z
 
     def greens(self, freq):
+        g = self._open_greens(freq)
+        if self.box is None:
+            return g
+        from .box import BoxedGreens
+
+        return BoxedGreens(g, self.box, self._box_reach)
+
+    def _open_greens(self, freq):
         st = self.stack
         zg = st.surface_impedance(freq) if st.ground_loss else 0.0
         if self.single:
@@ -1121,6 +1169,8 @@ class Solver:
             if pr.cW:
                 I0, _ = potential_integrals(V, pts, pr.dz)  # (Nt,M)
                 K0W = K0W + pr.cW * I0 / (4 * np.pi)
+            if self.box is not None:
+                K0W = K0W + np.einsum("qlm,ql->qm", greens.line_voltage_kernel(li, ls, pts, qp), qw)
             out = out + (K0W.T @ q[on]) / EPS0
         return out
 
@@ -1205,7 +1255,9 @@ class Solver:
 
         freqs = np.atleast_1d(np.asarray(freqs, float))
         self.values = dict(values or {})
-        if self.method == "hmatrix" or getattr(self.mesh, "n_ap", 0):
+        if self.box is not None and interp not in (None, "auto"):
+            raise NotImplementedError("shielding box: no FreqInterp (Z is not smooth across box resonances)")
+        if self.method == "hmatrix" or getattr(self.mesh, "n_ap", 0) or self.box is not None:
             interp = None  # FreqInterp stores dense matrices (and has no aperture rows)
         if isinstance(interp, str):
             if interp != "auto":

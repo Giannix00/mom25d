@@ -259,3 +259,149 @@ if ENABLED:
                     vy = Ay - (Byx * bx + Byy * by)
                     for i in range(3):
                         out[p, i, j] += wk * ((rx - Va[t, i, 0]) * vx + (ry - Va[t, i, 1]) * vy)
+
+
+if ENABLED:
+    @nb.njit(cache=True, inline="always")
+    def _box2(C, h, X, Y):
+        """[A, V] of the box correction table (box.BoxTable) at |X|, |Y|."""
+        tx, ty = abs(X) / h, abs(Y) / h
+        ix, iy = int(tx), int(ty)
+        f, e = tx - ix, ty - iy
+        g, d = 1 - f, 1 - e
+        wx = (g * g * g / 6, 2 / 3 - f * f * (1 - 0.5 * f), 2 / 3 - g * g * (1 - 0.5 * g), f * f * f / 6)
+        wy = (d * d * d / 6, 2 / 3 - e * e * (1 - 0.5 * e), 2 / 3 - d * d * (1 - 0.5 * d), e * e * e / 6)
+        a = 0j
+        v = 0j
+        for p in range(4):
+            i = abs(ix - 1 + p)
+            for q in range(4):
+                j = abs(iy - 1 + q)
+                w = wx[p] * wy[q]
+                a += w * C[i, j, 0]
+                v += w * C[i, j, 1]
+        return a, v
+
+    @nb.njit(cache=True)
+    def _static(T, rx, ry, dz):
+        """Int 1/R and Int (r' - r)/R over the CCW triangle T (3, 2) (integrals.potential_integrals)."""
+        I0 = 0.0
+        Ix = 0.0
+        Iy = 0.0
+        d2 = dz * dz
+        for i in range(3):
+            mx, my = T[(i + 1) % 3, 0], T[(i + 1) % 3, 1]
+            px, py = T[(i + 2) % 3, 0], T[(i + 2) % 3, 1]
+            lx, ly = px - mx, py - my
+            ln = np.sqrt(lx * lx + ly * ly)
+            lx /= ln
+            ly /= ln
+            ux, uy = ly, -lx
+            lm = (mx - rx) * lx + (my - ry) * ly
+            lp = (px - rx) * lx + (py - ry) * ly
+            t = (mx - rx) * ux + (my - ry) * uy
+            Rm = np.sqrt((mx - rx) ** 2 + (my - ry) ** 2 + d2)
+            Rp = np.sqrt((px - rx) ** 2 + (py - ry) ** 2 + d2)
+            R02 = t * t + d2
+            if np.sqrt(R02) <= 1e-12 * ln:
+                lg = 0.0
+            else:
+                fp = Rp + lp if lp >= 0 else R02 / (Rp - lp)
+                fm = Rm + lm if lm >= 0 else R02 / (Rm - lm)
+                lg = np.log(fp / fm)
+            I0 += t * lg
+            if dz != 0.0:
+                I0 -= dz * (np.arctan2(t * lp, R02 + dz * Rp) - np.arctan2(t * lm, R02 + dz * Rm))
+            q = 0.5 * (R02 * lg + lp * Rp - lm * Rm)
+            Ix += ux * q
+            Iy += uy * q
+        return I0, Ix, Iy
+
+    @nb.njit(parallel=True, cache=True)
+    def box_vals(vals, IVout, pb, src, V, cA, cV, q7, w7, q3, w3, cen, area, size, x, c, kA, kV, dz, C, h, a, b,
+                 jwmu, inv_jwe, near, far):
+        """Box terms of test triangles pb against source triangles src (box.py). Coordinates from the box corner.
+        Every image class places the mirrored source at its position nearest to the test triangle; D holds the rest."""
+        npb = pb.size
+        K = q7.shape[1]
+        for is_ in nb.prange(src.size):
+            s = src[is_]
+            Vm = np.empty((3, 2))
+            Vo = np.empty((3, 2))
+            for p in range(npb):
+                t = pb[p]
+                for cl in range(4):
+                    sx = 1.0 if cl in (0, 2) else -1.0
+                    sy = 1.0 if cl in (0, 1) else -1.0
+                    ox = 2 * a if (sx < 0 and cen[t, 0] + cen[s, 0] > a) else 0.0
+                    oy = 2 * b if (sy < 0 and cen[t, 1] + cen[s, 1] > b) else 0.0
+                    sg = sx * sy
+                    for i in range(3):
+                        Vm[i, 0] = sx * V[s, i, 0] + ox
+                        Vm[i, 1] = sy * V[s, i, 1] + oy
+                    dx = cen[t, 0] - (sx * cen[s, 0] + ox)
+                    dy = cen[t, 1] - (sy * cen[s, 1] + oy)
+                    rel = np.sqrt(dx * dx + dy * dy + dz * dz) / max(size[t], size[s])
+                    direct = cl == 0
+                    static = (not direct) and rel < near
+                    if static:  # counter-clockwise copy for the closed forms
+                        for i in range(3):
+                            ii = i if sg > 0 else 2 - i
+                            Vo[i, 0] = Vm[ii, 0]
+                            Vo[i, 1] = Vm[ii, 1]
+                    L = 3 if (direct or static or rel < far) else 1
+                    if static:
+                        L = 7
+                    IA = np.zeros((3, 3), np.complex128)
+                    IV = 0j
+                    for k in range(K):
+                        rx, ry, wk = q7[t, k, 0], q7[t, k, 1], w7[t, k]
+                        k0a = 0j
+                        k1x = 0j
+                        k1y = 0j
+                        k0v = 0j
+                        if static:
+                            I0, Ix, Iy = _static(Vo, rx, ry, dz)
+                            I0 /= FOUR_PI
+                            k0a = kA * I0
+                            k1x = kA * (rx * I0 + Ix / FOUR_PI)
+                            k1y = kA * (ry * I0 + Iy / FOUR_PI)
+                            k0v = kV * I0
+                        for l in range(L):
+                            if L == 7:
+                                px, py, wl = q7[s, l, 0], q7[s, l, 1], w7[s, l]
+                            elif L == 3:
+                                px, py, wl = q3[s, l, 0], q3[s, l, 1], w3[s, l]
+                            else:
+                                px, py, wl = cen[s, 0], cen[s, 1], area[s]
+                            px = sx * px + ox
+                            py = sy * py + oy
+                            ddx, ddy = rx - px, ry - py
+                            sa, sv = _box2(C, h, ddx, ddy)
+                            if not direct:
+                                R = np.sqrt(ddx * ddx + ddy * ddy)
+                                ga, gv = _spline2(x, c, R)
+                                sa += ga
+                                sv += gv
+                                if not static:
+                                    inv = 1 / (FOUR_PI * np.sqrt(R * R + dz * dz))
+                                    sa += kA * inv
+                                    sv += kV * inv
+                            saw = sa * wl
+                            k0a += saw
+                            k1x += saw * px
+                            k1y += saw * py
+                            k0v += sv * wl
+                        IV += wk * k0v
+                        for i in range(3):
+                            ax = wk * (rx - V[t, i, 0])
+                            ay = wk * (ry - V[t, i, 1])
+                            t1 = ax * k1x + ay * k1y
+                            for j in range(3):
+                                # mirrored rooftop: s (r' - b) with r', b both mirrored
+                                IA[i, j] += t1 - (ax * Vm[j, 0] + ay * Vm[j, 1]) * k0a
+                    IVout[p, s] += sg * IV
+                    for i in range(3):
+                        for j in range(3):
+                            vals[p, i, s, j] += sg * (jwmu * cA[t, i] * cA[s, j] * IA[i, j]
+                                                      + inv_jwe * cV[t, i] * cV[s, j] * IV)

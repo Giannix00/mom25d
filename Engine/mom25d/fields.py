@@ -191,6 +191,8 @@ def plane_currents(solver, x, freq, grid, planes=None, kernel_radius=5e-3, per_f
     `grid`: {plane: (2, ny, nx) complex [A/m]} (with per_face: {plane:
     {"below" / "above": ...}} in solver z). planes: names (default all inner
     planes of the stack; "gnd" may be added). See the module notes."""
+    if getattr(solver, "box", None) is not None:
+        raise NotImplementedError("plane_currents: open-lateral fields only, not inside a shielding box")
     m, st = solver.mesh, solver.stack
     planes = list(st.planes) if planes is None else list(planes)
     fg, sl = _extended(grid, m)
@@ -331,6 +333,8 @@ class _SectionKernels:
 def efield(solver, x, freq, grid, z, greens=None):
     """Complex E (3, nz, ny, nx) [V/m] at heights z (solver coordinates,
     inside dielectric or air, not on a plane) on `grid`. See the module notes."""
+    if getattr(solver, "box", None) is not None:
+        raise NotImplementedError("efield: open-lateral fields only, not inside a shielding box")
     m, st = solver.mesh, solver.stack
     g = greens or solver.greens(freq)
     if not hasattr(g, "_sub") and not hasattr(g, "_tl"):  # single slab: tabulate the layered form

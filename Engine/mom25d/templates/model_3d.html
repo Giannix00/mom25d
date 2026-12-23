@@ -97,6 +97,7 @@ const pz = D.planes.map(P => P.z), outer = new Set(D.planes.filter(P => P.z === 
 const chks = fams.map(f => [`t-${f}`, `${f} copper`, true]).concat([["t-wire", "Mesh edges", false],
   ["t-planes", `Planes ${[...outer].join(", ")} (outer)`, true], ["t-inner", "Inner planes", false],
   ["t-board", "Board (dielectric)", false], ["t-vias", "Vias", true], ["t-ports", "Ports + parts + labels", true]]);
+if (D.box) chks.push(["t-box", `Shielding box (PEC walls, ${D.box.top === "pec" ? "PEC" : "open"} top)`, true]);
 $("chk").innerHTML = chks.map(([id, lab, on]) => `<label class="chk"><input type="checkbox" id="${id}" ${on ? "checked" : ""}> ${lab}</label>`).join("");
 
 const [x0, x1, y0, y1] = D.bounds;
@@ -176,6 +177,16 @@ function traces() {
       z: D.parts.map(c => (c.z + 0.3 * off(c.z)) * zs), text: D.parts.map(c => c.name),
       textfont: { family: "Consolas, monospace", size: 12, color: css("--part") }, hoverinfo: "skip" });
   }
+  if (D.box) {
+    const [a0, b0, a1, b1] = D.box.xy, za = D.box.z0, zb = D.box.z1, c = css("--plane");
+    const X = [a0, a1, a1, a0], Y = [b0, b0, b1, b1];
+    const seg = X.map((x, i) => [x, Y[i], X[(i + 1) % 4], Y[(i + 1) % 4]]);
+    add("box", { ...walls({ seg, z0: za, z1: zb }), color: c, opacity: 0.12, hoverinfo: "skip" });
+    for (const z of D.box.top === "pec" ? [za, zb] : [za]) add("box", mesh(X.map((x, i) => [x, Y[i]]), [[0, 1, 2], [0, 2, 3]], z, { color: c, opacity: 0.12, hoverinfo: "skip" }));
+    const lx = [], ly = [], lz = [];
+    for (const [xa, ya, xb, yb] of seg) { lx.push(xa, xb, null, xa, xb, null, xa, xa, null); ly.push(ya, yb, null, ya, yb, null, ya, ya, null); lz.push(za, za, null, zb, zb, null, za, zb, null); }
+    add("box", { type: "scatter3d", mode: "lines", x: lx, y: ly, z: lz, line: { color: c, width: 4 }, hoverinfo: "skip" });
+  }
   return t;
 }
 const W = x1 - x0, zspan = () => (D.zrange[1] - D.zrange[0] + 1) * zs;
@@ -201,9 +212,9 @@ function layout(camera) {
       camera: { ...(camera || cam("iso")), projection: { type: "orthographic" } } } };
 }
 const groups = Object.fromEntries(fams.map(f => [`t-${f}`, ["cu_" + f]]));
-Object.assign(groups, { "t-planes": ["planes"], "t-inner": ["inner"], "t-board": ["board"], "t-vias": ["vias"], "t-ports": ["ports"] });
+Object.assign(groups, { "t-planes": ["planes"], "t-inner": ["inner"], "t-board": ["board"], "t-vias": ["vias"], "t-ports": ["ports"], "t-box": ["box"] });
 function vis() {
-  for (const [id, keys] of Object.entries(groups)) for (const k of keys) if (IDX[k]) Plotly.restyle("plot", { visible: $(id).checked }, IDX[k]);
+  for (const [id, keys] of Object.entries(groups)) if ($(id)) for (const k of keys) if (IDX[k]) Plotly.restyle("plot", { visible: $(id).checked }, IDX[k]);
   for (const f of fams) if (IDX["wire_" + f]) Plotly.restyle("plot", { visible: $("t-wire").checked && $("t-" + f).checked }, IDX["wire_" + f]);
 }
 function draw(camera) { for (const k in IDX) delete IDX[k]; Plotly.react("plot", traces(), layout(camera), { responsive: true, displaylogo: false }); vis(); }

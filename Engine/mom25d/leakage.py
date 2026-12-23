@@ -87,6 +87,8 @@ def cavity_leakage(solver, x, freq):
     Returns [Cavity, ...] for every closed section holding via pieces. Via
     segments that pass a plane inside one of its openings are left out
     (Mesh.via_open_crossings): they are not between solid plates there."""
+    if getattr(solver, "box", None) is not None:
+        raise NotImplementedError("cavity_leakage: open-lateral fields only, not inside a shielding box")
     m, st = solver.mesh, solver.stack
     x = np.asarray(x).reshape(-1)
     nb, nv = m.n_basis, m.n_vias
