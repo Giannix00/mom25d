@@ -524,6 +524,37 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
     return 0.5 * (Z + Z.T)
 
 
+def _radiation_constant(greens, i, j):
+    """Im gV(0) of the same stack without dielectric loss: the space- and surface-wave constant between levels i, j.
+
+    With loss it must not be read off gV near rho = 0: there c / (4 pi R) with a complex c dominates (1e6 ohm in the via
+    block, so every via that ends on copper was an open circuit for any tan d > 0; found 2026-12-23), and the imaginary
+    part of the smooth kernel holds the dielectric's own loss, which belongs in Z."""
+    import copy
+
+    if hasattr(greens, "sec"):  # SectionedGreens
+        if greens.sec[i] != greens.sec[j]:
+            return 0.0
+        sub = greens._sub[greens.sec[i]]
+        return _radiation_constant(sub, sub.index(greens.levels[i]), sub.index(greens.levels[j]))
+    g = copy.copy(greens)
+    if hasattr(g, "residual"):  # GroundedSlabGreens
+        e = g.epsc = g.epsc.real
+        g.k1 = g.k0 * np.sqrt(e)
+        g.ka, g.cv = np.sqrt(0.5 * (g.k0**2 + g.k1**2)), 2.0 / (e + 1.0)
+        g.kv = np.sqrt((e * g.k0**2 + g.k1**2) / (e + 1.0))
+        return float((g.residual(0.0)[1][0] - 1j * g.cv * g.kv / (4 * np.pi)).imag)
+    if getattr(greens, "_rad0", None) is None:
+        g.epsc = g.epsc.real.astype(complex)
+        g.kk = g.k0 * np.sqrt(g.epsc)
+        g._leading()
+        res = g._residual(np.zeros(1))[1, :, :, 0]
+        dz = g.dz
+        lead = np.where(dz > 0, np.exp(-1j * g.kx[1] * dz) / np.where(dz > 0, dz, 1), -1j * g.kx[1]) / (4 * np.pi)
+        greens._rad0 = (res + g.c[1] * lead).imag
+    return float(greens._rad0[i, j])
+
+
 def _via_blocks(geom, greens, IVpad, zs=0.0):
     """Via rows of Z: (nv x Nb) coupling to the RWG unknowns and the (nv x nv)
     via block, from IVpad = <1_T, gV * 1_T'> for the pad triangles T against
@@ -548,9 +579,7 @@ def _via_blocks(geom, greens, IVpad, zs=0.0):
             for la, sa in ek:
                 for lb, sb in em:
                     if (la, lb) not in im0:
-                        pr = greens.pair(la, lb)
-                        rho = 0.0 if pr.dz else 1e-6 * greens.h
-                        im0[la, lb] = pr.gV(np.array([rho]))[0].imag
+                        im0[la, lb] = _radiation_constant(greens, la, lb)
                     acc += sa * sb * im0[la, lb]
             Zvv[k, m] -= inv_jwe * 1j * acc
     if geom.via_spans is None:

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Fix: vias with any dielectric loss** (in every version since 0.1.0). With tan d > 0 in the layer next to a via's
+  copper end, the sum of the currents of all vias ending on that copper level was forced to zero: a single grounding via,
+  signal via or via port became an open circuit (shunt via at 5 GHz: S21 -0.02 dB instead of -30.8 dB). Many vias that
+  carry current both ways (a stitched GCPW line with feed ports) are unaffected; gap ports on stitched pads moved by up
+  to 9 dB in S11. **Results change for lossy models with vias: rerun those with single vias or internal ports.** It also
+  explains why internal ports depended on tan d being exactly 0 (decision 35); `tand_floor` is no longer needed for that.
+
 - **New: `mom25d.sparcheck`** — checks of S-parameter data before a cascade or EM model: passivity, reciprocity,
   amplifier stability, sampling, bulk delay, per-term causality test, vector-fitted rational model (scikit-rf,
   optional extra `vf`) with model passivity, `--enforce` and `--spice`; JSON, Markdown and a dark-mode page.
