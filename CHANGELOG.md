@@ -14,6 +14,11 @@
   **Results change for models with vias on `kind="tri"` meshes**, on boards by less than the mesh error.
   Tests: `test_stacked_sheets.py`.
 
+- **Fix: `LayeredGreens` returned nan** for two metal levels far apart when the stack contains a thin layer (0.25-um
+  layer, levels more than 11.8 um apart): exp(K dz) overflowed while reading off the closed-form coefficient.
+- Leaner tables of thin stacks at low frequencies (14-um stack at 10 GHz: 13 000 instead of 540 000 wavenumbers, 3 GB
+  less memory), same values to 1e-12.
+
 - **Fix: vias with any dielectric loss** (in every version since 0.1.0). With tan d > 0 in the layer next to a via's
   copper end, the sum of the currents of all vias ending on that copper level was forced to zero: a single grounding via,
   signal via or via port became an open circuit (shunt via at 5 GHz: S21 -0.02 dB instead of -30.8 dB). Many vias that
