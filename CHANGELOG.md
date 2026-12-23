@@ -6,8 +6,9 @@
   kernels (coupling to the traces, waves, barrel charge); `Mesh.split_barrels(4)`: four filaments per barrel, so the
   current may differ round it. Use both together. Shunt via under a through line, eps_r 3.66: the inductance
   falls with frequency and lies between two openEMS meshes at 3.75-12.75 GHz, where the default rises (16-35 % too high at
-  12.75 GHz). Dense solver only; no box,
-  thick metal, and vias through antipads keep the quasi-static model. The default is unchanged.
+  12.75 GHz). Dense solver only; no box or
+  thick metal. Vias through antipads: all filaments of a barrel share its frill, and the barrel charge between planes is
+  included. The default is unchanged.
 
 - **Fix: vias with any dielectric loss** (decision 40; in every version since 0.1.0). With tan d > 0 in the layer next to
   a via's copper end, the sum of the currents of all vias ending on that copper level was forced to zero: a single
