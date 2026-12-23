@@ -12,9 +12,9 @@ shapely = pytest.importorskip("shapely")
 from mom25d import Dielectric, GHz, Layout, Solver, Stackup, Substrate, mm  # noqa: E402
 from mom25d.constants import EPS0  # noqa: E402
 from mom25d.layered import LayeredGreens  # noqa: E402
-from mom25d.skeleton import SkeletonSolver, Slab, Structure  # noqa: E402
+from mom25d.skeleton import SkeletonSolver, Slab, Structure, delaunay  # noqa: E402
 from mom25d.skeleton.correction import _Crew  # noqa: E402
-from mom25d.skeleton.quadmesh import quad_mesh  # noqa: E402
+from mom25d.skeleton.quadmesh import find_fault, quad_mesh, simple_mesh  # noqa: E402
 from mom25d.skeleton.sweep import AdaptiveSweep  # noqa: E402
 from mom25d.skeleton.tables import TableMaker  # noqa: E402
 
@@ -119,6 +119,46 @@ def test_fine_ground_plane():
             nodes, tris, _ = quad_mesh(outline, places, edge=0.5, cell=2, largest=2.5, ground=True, signal=line)
             longest = np.linalg.norm(nodes[tris] - nodes[np.roll(tris, 1, 1)], axis=2).max()
             assert longest < 6
+
+
+@pytest.mark.parametrize("width, number", [(8, 3), (12, 4), (24, 5)])
+def test_cells_across(width, number):
+    """Two edge cells and between them cells of at most 8 um: the eddy currents in a wide conductor need two."""
+    xy, tri, cell = quad_mesh(shapely.box(0, 0, 200, width))
+    line = shapely.LineString([(101.3, 0), (101.3, width)])
+    assert len(np.unique(cell[shapely.intersects(shapely.polygons(xy[tri]), line)])) == number
+
+
+def test_triangulation():
+    """Random points in a square with a hole, and a wall through three points on a line. Every segment is an edge; at
+    all other edges the two opposite angles are at most 180 degrees together, the mark of a Delaunay triangulation."""
+    free = np.random.default_rng(3).uniform(0.1, 8.9, (300, 2))
+    free = free[~((free > 3.9) & (free < 5.1)).all(1)]
+    points = np.concatenate([[(0, 0), (9, 0), (9, 9), (0, 9)], [(4, 4), (5, 4), (5, 5), (4, 5)],
+                             [(1, 1), (1, 2), (1, 8)], free])
+    ring = np.array([(0, 1), (1, 2), (2, 3), (3, 0)])
+    tri, edges = delaunay.triangulate(points, [*ring, *ring + 4, (8, 10)], holes=[(4.5, 4.5)])
+    assert len(tri) == 2 * len(points) - 8
+    assert {(8, 9), (9, 10)} < set(map(tuple, edges)) and len(edges) == 10
+    corners = points[tri]
+    along, back = np.roll(corners, -1, 1) - corners, np.roll(corners, 1, 1) - corners
+    cross = along[..., 0] * back[..., 1] - along[..., 1] * back[..., 0]
+    assert cross.min() > 0 and cross[:, 0].sum() / 2 == pytest.approx(80)
+    sides, number = np.unique(np.sort(np.stack([np.roll(tri, -1, 1), np.roll(tri, 1, 1)], -1).reshape(-1, 2), 1),
+                              axis=0, return_inverse=True)
+    angles = np.bincount(number.ravel(), np.arctan2(cross, (along * back).sum(-1)).ravel())
+    fixed = (sides[:, None] == edges).all(-1).any(1)
+    assert angles[~fixed].max() < np.pi + 1e-9
+    with pytest.raises(ValueError, match="crosses"):
+        delaunay.triangulate(points[:4], [*ring, (0, 2), (1, 3)])
+
+
+def test_simple_mesh():
+    """The mesh that takes the place of a planned one that fails."""
+    shape = shapely.Point(0, 0).buffer(30).difference(shapely.box(-8, -3, 11, 5))
+    points, tri = simple_mesh(shape, 6)
+    assert not find_fault(shape, points, tri)
+    assert len(tri) > 100
 
 
 def test_adaptive_sweep():

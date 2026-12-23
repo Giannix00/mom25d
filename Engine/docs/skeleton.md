@@ -12,9 +12,8 @@ The physics are those of `mom25d.Solver`: the same mixed-potential integral
 equation with the same layered Green's functions. Only the way to the
 S-parameters is different.
 
-Needs the extra `chip` (`pip install -e '.[chip]'`): numba, shapely and
-triangle. The first run compiles for one to four minutes; the result is kept on
-disk.
+Needs the extra `chip` (`pip install -e '.[chip]'`): numba and shapely. The
+first run compiles for one to four minutes; the result is kept on disk.
 
 ## Which solver for what
 
@@ -61,10 +60,11 @@ print(result.error, result.reason, len(result.solved))
 - **Metals.** What belongs together is one metal. Two metals must not touch or
   overlap in height. Gaps within a metal below 0.1 um are closed.
 - **Sheets.** A thick metal becomes several sheets, see below: two by default,
-  one for a ground plane. Take `sheets=4` for metals of 2 um to 3 um with gaps
-  of about the same size. One sheet is enough only for metals much thinner than
-  their width and than the distance to the metal below; a warning says so
-  otherwise.
+  one for a ground plane. Take `sheets=4` for metals of 2 um to 3 um, or six
+  where the loss matters: for a line of 4 um x 3 um it is then within 1 % up to
+  10 GHz and 9 % up to 100 GHz (twelve sheets as the reference), with four
+  within 6 %. One sheet is enough only for metals much thinner than their width
+  and than the distance to the metal below; a warning says so otherwise.
 - **Ground.** `ground=True` gives a metal fine cells only below the others.
   Use it for every plane that is hundreds of micrometres wide: without it, the
   mesher puts few points into such metal (and warns).
@@ -80,7 +80,10 @@ print(result.error, result.reason, len(result.solved))
 - **Mesh.** `chip.mesh(edge, cell, largest, aspect)` and
   `chip.sweep(freqs, mesh=mesh)`. The default edge cell of 0.3 um is made for
   100 GHz and more. Coils below some 50 GHz need only `edge=2*um, cell=6*um`.
-  `mesh.plot(ax)` shows the mesh.
+  A conductor wider than `cell` has two or more cells between its edge cells:
+  the field of the other turns drives eddy currents in it, and with a single
+  cell a coil of 12 um wide metal had 27 % too much loss. `mesh.plot(ax)` shows
+  the mesh.
 
 An ordinary layout works as well, if its ports are via ports:
 
@@ -143,11 +146,11 @@ frequency costs 0.14, 1.1, 7 and 40. `Solver` ran with its dense matrix, its
 H-matrix mode was not measured.
 
 An inductor (`Models/onchip_inductor`) takes 4 s with four threads of a laptop
-for 600 frequencies, 10 of them solved.
+for 600 frequencies, 10 to 13 of them solved.
 
 ## How it works
 
-1. **Cells** (`quadmesh`, `ladders`, `groundmesh`, `cells`). Conductors are
+1. **Cells** (`quadmesh`, `ladders`, `groundmesh`, `delaunay`, `cells`). Conductors are
    divided across by rungs from edge to edge, with one narrow cell at each
    edge and long cells between. Two triangles form a quadrilateral whose
    charge is spread evenly, so the current through their common edge follows

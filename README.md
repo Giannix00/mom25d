@@ -324,7 +324,7 @@ chip.add_polygon("M1",  box(-20*um, -40*um, 220*um, 40*um))
 chip.add_polygon("TOP", box(0, -4*um, 200*um, 4*um))
 for name, x in (("P1", 0), ("P2", 200*um)):
     chip.add_port(name, "TOP", "M1", line=((x, -4*um), (x, 4*um)))
-result = chip.sweep(np.linspace(1, 200, 400) * GHz)                                       # solves 13 of them
+result = chip.sweep(np.linspace(1, 200, 400) * GHz)                                       # solves 10 to 13 of them
 result.write_touchstone("line.s2p")
 ```
 
@@ -767,7 +767,8 @@ quasi-static vias, delta-gap ports, ...). Read both before setting up a model.
 ## License
 
 BSD 3-Clause, see [LICENSE](LICENSE). The optional `triangle` package used by
-`kind="tri"` meshing and `mom25d.skeleton` (and the 3D viewers) is LGPL-3.0 and wraps Shewchuk's
+`kind="tri"` meshing (and the 3D viewers) is LGPL-3.0 and wraps Shewchuk's
 Triangle, which may not be used in commercial products without the author's
-permission. The openEMS reference scripts in `Engine/tests/data/` import
-openEMS / CSXCAD (GPL-3.0); the `mom25d` package itself does not.
+permission; `mom25d.skeleton` does not need it. The openEMS reference scripts in
+`Engine/tests/data/` import openEMS / CSXCAD (GPL-3.0); the `mom25d` package
+itself does not.

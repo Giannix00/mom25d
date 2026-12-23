@@ -2,13 +2,20 @@
 
 ## Unreleased
 
+- **Fix: `mom25d.skeleton` found too much loss in wide conductors beside others**, such as the turns of a coil. A
+  conductor of up to 1.5 `cell` between its edge cells got a single cell there, which cannot carry the eddy currents
+  that the field of the neighbours drives. A coil of 12 um wide metal had 27 % too much resistance at 9 GHz with the
+  default mesh. No cell between the edge cells is now wider than `cell`; ground planes keep 1.5 `cell`. Results change
+  for conductors wider than about `cell`. Test: `test_cells_across`.
+- `mom25d.skeleton` no longer needs the package `triangle`: it has its own constrained Delaunay triangulation
+  (`skeleton/delaunay.py`). The extra `chip` is numba and shapely.
 - **New: `mom25d.skeleton`** — fast direct solver for chip passives. `Structure` describes a chip (dielectrics with
   conductivity, metals of finite thickness as several sheets, via fields, ports between two metals or across a gap
   within one) and meshes it with quadrilaterals; `SkeletonSolver` solves it by recursive skeletonization with a
   third-order correction from the residual of the full matrix, and sweeps adaptively with an error estimate. It also
   takes a `Layout` with via ports. A 200-frequency sweep of coupled lines with 22,161 unknowns takes 26 s on 6 cores
   (Xeon 8360Y, 2.4 GHz); `Solver` needs 277 s for one frequency on 72 cores.
-  Extra `chip` (numba, shapely, triangle). Docs `Engine/docs/skeleton.md`, benchmark `Engine/tools/skeleton_bench.py`,
+  Extra `chip` (numba, shapely). Docs `Engine/docs/skeleton.md`, benchmark `Engine/tools/skeleton_bench.py`,
   example `Models/onchip_inductor`; tests `test_skeleton.py`.
 
 - **New: `Stackup(bottom="air")`** — no ground plane below the stack. The ground is then a meshed metal level like any

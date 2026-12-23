@@ -32,8 +32,7 @@ unknowns hardly depends on this width. A useful choice is an edge cell of
 0.3 um with cells up to 30 um long, or 20 um if conductors are narrower than
 4 um.
 
-All lengths are in micrometres. The triangulation needs the package
-`triangle`.
+All lengths are in micrometres.
 """
 
 import warnings
@@ -46,6 +45,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from shapely.geometry import Point, Polygon
 
+from . import delaunay
 from .groundmesh import MITRE, cut_long_lines, divide_lines, far_points, ground_plan
 from .ladders import area_error, clean_rings, conductor_plan, parts, plan_segments, rings
 
@@ -57,7 +57,8 @@ TUNING = dict(
                       # narrow-band coupled filters (band-pass at 170 GHz: error of S 0.036 -> 0.025 with
                       # 19 % more unknowns)
     length=0.0,       # largest cell length along a conductor (largest); at most aspect x conductor width
-    core=0.0,         # largest cell across, between the edge cells (1.5 cell)
+    core=0.0,         # largest cell across, between the edge cells (cell; 1.5 cell in a ground plane). Wide metal in
+                      # the field of others needs two: with one, a coil of 12 um metal had 27 % too much loss at 9 GHz
     ground_line=0.0,  # first cell of a ground plane beside the outline of the signals (cell / 2)
     growth=1.0,       # increase of the cell length per unit of distance from ends, branches and vias
     bend=0.0,         # cell length at 45-degree bends in conductor widths (bends do not refine the mesh)
@@ -86,7 +87,6 @@ def quad_mesh(polygon, vias=(), edge=0.3, cell=8.0, largest=20.0, aspect=30.0, g
     fallback mesh and raises ValueError if that is not valid either.
     """
     options = mesh_options(edge, cell, largest, aspect, signal if ground else None, tuning)
-    _triangle_package()  # a missing package must not look like a failed mesh
     if not polygon.is_valid:  # metal that overlaps, touches along a side or crosses itself
         polygon = shapely.union_all(shapely.make_valid(shapely.get_parts(polygon)))
     pieces = [_without_dust(piece) for piece in parts(polygon)]
@@ -120,7 +120,7 @@ def mesh_options(edge, cell, largest, aspect, signal, tuning):
     options = SimpleNamespace(edge=edge, cell=cell, largest=largest, aspect=aspect, signal=signal,
                               **{**TUNING, **tuning})
     options.length = options.length or largest
-    options.core = options.core or 1.5 * cell
+    options.core = options.core or (cell if signal is None else 1.5 * cell)
     options.ground_line = options.ground_line or 0.5 * cell
     return options
 
@@ -149,11 +149,11 @@ def _mesh_piece(polygon, vias, options, level_edges):
                   stacklevel=3)
     # corners that miss another edge by a rounding error spoil every mesh: then try the outline on a 1 nm grid
     rounded = shapely.set_precision(polygon, 1e-3)
-    for shape, smallest_angle in ((polygon, 20), (rounded, 20), (rounded, 0)):
+    for shape in (polygon, rounded):
         if shape.geom_type != "Polygon":
             continue
         try:
-            points, triangles = simple_mesh(shape, options.cell, smallest_angle)
+            points, triangles = simple_mesh(shape, options.cell)
             fault = find_fault(shape, points, triangles)
         except Exception as error:
             fault = f"{type(error).__name__}: {error}"
@@ -178,15 +178,6 @@ def _planned_mesh(polygon, vias, options, level_edges):
 
 
 # ---------------------------------------------------------------- triangulation
-def _triangle_package():
-    """The package `triangle`, imported at the first use."""
-    try:
-        import triangle
-    except ImportError as error:
-        raise ImportError("quad_mesh needs the package 'triangle' (pip install triangle)") from error
-    return triangle
-
-
 def hole_points(outlines):
     """One point inside every hole, given by its outline."""
     points = []
@@ -211,33 +202,29 @@ def triangulate(points, segments, holes, extra):
     used[segments.ravel()] = True
     used[n_planned:] = True
     number = np.cumsum(used) - 1
-    outline = dict(vertices=points[used], segments=number[segments])
-    if holes:
-        outline["holes"] = np.asarray(holes, float)
-    mesh = _triangle_package().triangulate(outline, "p")
-    points, triangles = mesh["vertices"], mesh["triangles"].astype(np.int64)
-    lines = mesh["segments"].astype(np.int64)
+    points = points[used]
+    triangles, lines = delaunay.triangulate(points, number[segments], holes)
     in_mesh, triangles = np.unique(triangles, return_inverse=True)
-    lines = lines[np.isin(lines, in_mesh).all(1)]
     return points[in_mesh], triangles.reshape(-1, 3), np.searchsorted(in_mesh, lines)
 
 
-def simple_mesh(polygon, cell, smallest_angle=20):
-    """Fallback: triangulation of the outline with additional points; smallest_angle in degrees."""
+def simple_mesh(polygon, cell):
+    """Fallback: the outline divided into pieces of at most one cell, and a grid of points in the metal."""
     vertices, segments = [], []
     outlines = clean_rings(polygon)
     for corners in outlines:
-        first, n = len(vertices), len(corners)
-        vertices += [tuple(corner) for corner in corners]
-        segments += [(first + i, first + (i + 1) % n) for i in range(n)]
-    outline = dict(vertices=vertices, segments=segments)
-    holes = hole_points(outlines[1:])
-    if holes:
-        outline["holes"] = holes
-    most_points = 5000 + int(20 * polygon.area / cell ** 2)  # near slots of a few nanometres it would not end
-    options = f"pq{smallest_angle}a{0.4 * cell ** 2:.4f}S{most_points}"
-    mesh = _triangle_package().triangulate(outline, options)
-    return mesh["vertices"], mesh["triangles"].astype(np.int64)
+        first = len(vertices)
+        for start, end in zip(corners, np.roll(corners, -1, 0)):
+            n = max(1, int(np.ceil(np.hypot(*(end - start)) / cell)))
+            vertices += [start + (end - start) * k / n for k in range(n)]
+        number = np.arange(first, len(vertices))
+        segments.append(np.c_[number, np.roll(number, -1)])
+    x0, y0, x1, y1 = polygon.bounds
+    x, y = np.meshgrid(np.arange(x0 + cell / 2, x1, cell), np.arange(y0 + cell / 2, y1, cell))
+    grid = np.c_[x.ravel(), y.ravel()]
+    grid = grid[shapely.contains_xy(polygon.buffer(-cell / 2), *grid.T)]
+    points, triangles, _ = triangulate(np.array(vertices), np.concatenate(segments), hole_points(outlines[1:]), grid)
+    return points, triangles
 
 
 def triangle_sides(triangles):
