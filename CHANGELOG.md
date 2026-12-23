@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **New: `Stackup(bottom="air")`** — no ground plane below the stack. The ground is then a meshed metal level like any
+  other, as on a chip with a ground plane in a lower metal. Whatever needs the level "gnd" (feed-line ports, vias to
+  "gnd", field maps) raises an error. Tests: `test_open_bottom.py`.
+- `Layout.add_via_port`: the via may also end on a metal level (port between two metals), not only on the ground plane.
+
 - **Fix: conductors built of several sheets joined by vias** (thick metal on a chip, sheets a few micrometres apart).
   Two errors in the via rows, both small for board vias and large here:
   (1) On triangle meshes the current of a via entered each sheet at the centre of the triangles that contain it, up to

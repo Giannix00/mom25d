@@ -413,17 +413,16 @@ class Layout:
         return g
 
     def add_via_port(self, name, via, z_ref=50.0):
-        """Internal port at the bottom of a via that ends on the ground plane
-        ("gnd"): a delta gap between the barrel and the plane, i.e. the via
-        is fed through a hole in the ground (a coax-like port seen from the
-        layout side; the hole's own capacitance is not modelled). `via`:
-        index into Layout.vias, or the Via. Voltage barrel -> ground, port
-        current flowing down the via. Two halves of a board split at a
-        plane are joined by connecting their via ports (network.connect)."""
+        """Internal port at the bottom of a via: a delta gap between the
+        barrel and the ground plane ("gnd") or the metal level it ends on.
+        At the ground plane the via is fed through a hole (a coax-like port
+        seen from the layout side; the hole's own capacitance is not
+        modelled). A port between two metal levels is what a chip needs whose
+        ground is a meshed plane in a lower metal (Stackup(bottom="air")).
+        `via`: index into Layout.vias, or the Via. Voltage barrel -> lower
+        level, port current flowing down the via. Two halves of a board split
+        at a plane are joined by connecting their via ports (network.connect)."""
         k = via if isinstance(via, (int, np.integer)) else next(i for i, v in enumerate(self.vias) if v is via)
-        v = self.vias[k]
-        if v.bottom != "gnd":
-            raise ValueError(f"via port {name!r}: the via must end on the ground plane (bottom='gnd')")
         names = [q.name for q in self.lumped] + [q.name for q in self.ports] + [q["name"] for q in self.internal_ports]
         if name in names:
             raise ValueError(f"name {name!r} already used")
@@ -940,14 +939,13 @@ class Mesh:
         elsewhere on the next layer: the current would jump between the two points without any inductance, which short
         circuits a conductor built of several sheets joined by vias (up to 18 % of its inductance lost). There the current
         is spread over the neighbouring triangles so that its centre is the via axis."""
-        on = self.tri_layer == li
-        c = self.centroid
         x, y = v.xy
-        d2 = (c[:, 0] - x) ** 2 + (c[:, 1] - y) ** 2
-        t = np.nonzero(on & (d2 < (v.drill / 2) ** 2))[0]
+        near = self._triangles_near(x, y, v.drill / 2)
+        near = near[self.tri_layer[near] == li]
+        d2 = ((self.centroid[near] - v.xy) ** 2).sum(1)
+        t = near[d2 < (v.drill / 2) ** 2]
         if t.size == 0:
-            t = self._containing_cell(x, y)
-            t = t[on[t]]
+            t = self._containing_cell(x, y, near)
         if self.xg is not None or not t.size:
             return t, self.area[t] / self.area[t].sum()
         best = None
@@ -962,6 +960,17 @@ class Mesh:
         t, w, _ = best
         keep = w > 1e-6
         return t[keep], w[keep] / w[keep].sum()
+
+    def _triangles_near(self, x, y, radius):
+        """Sorted numbers of all triangles that contain (x, y) or have their centroid within `radius` of it, and of
+        others close by: spares _attach the search through the whole mesh for every via."""
+        if getattr(self, "_near", None) is None:
+            from scipy.spatial import cKDTree
+
+            reach = np.linalg.norm(self.verts - self.centroid[:, None], axis=2).max(initial=0.0)
+            self._near = cKDTree(self.centroid), 1.5 * reach  # 1.27: opposite corner of a grid cell
+        tree, reach = self._near
+        return np.array(sorted(tree.query_ball_point((x, y), max(reach, radius))), int)
 
     def _neighbours(self):
         """(Nt, 3) triangle across each edge, -1 at the rim. Other conductors are never reached."""
@@ -1059,10 +1068,10 @@ class Mesh:
                     break
         return out
 
-    def _containing_cell(self, x, y):
-        """Triangles of the grid cell(s) containing (x, y) -- all cells
-        touching it if it lies on a grid line, so the attachment stays
-        symmetric -- or the containing triangle on a non-tensor mesh."""
+    def _containing_cell(self, x, y, among):
+        """Those of the triangles `among` in the grid cell(s) containing (x, y)
+        -- all cells touching it if it lies on a grid line, so the attachment
+        stays symmetric -- or the containing triangle on a non-tensor mesh."""
         if self.xg is not None:
             def span(g, c):
                 tol = 1e-6 * (g[-1] - g[0])
@@ -1073,12 +1082,12 @@ class Mesh:
                 return (g[i], g[i + 1]) if 0 <= i < len(g) - 1 else (c, c)
 
             (x0, x1), (y0, y1) = span(self.xg, x), span(self.yg, y)
-            c = self.centroid
-            return np.nonzero((c[:, 0] > x0) & (c[:, 0] < x1) & (c[:, 1] > y0) & (c[:, 1] < y1))[0]
-        v = self.verts - np.array([x, y])
+            c = self.centroid[among]
+            return among[(c[:, 0] > x0) & (c[:, 0] < x1) & (c[:, 1] > y0) & (c[:, 1] < y1)]
+        v = self.verts[among] - np.array([x, y])
         cr = lambda a, b: a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]  # noqa: E731
         s = np.stack([cr(v[:, i], v[:, (i + 1) % 3]) for i in range(3)], 1)
-        return np.nonzero(np.all(s >= -1e-18, axis=1))[0]  # all layers; _attach filters
+        return among[np.all(s >= -1e-18, axis=1)]
 
     def flow_direction(self):
         """Unit vector of positive RWG current flow across each edge (T+ -> T-)."""
@@ -1115,9 +1124,10 @@ class Mesh:
             if ip["kind"] == "gap":
                 out[:, k] = Lm[:, names.index(ip["name"])]
             else:
-                seg = [i for i, g in enumerate(self.via_segments) if g["via"] == ip["via"] and g["bottom"] == "gnd"]
+                end = self.vias[ip["via"]].bottom
+                seg = [i for i, g in enumerate(self.via_segments) if g["via"] == ip["via"] and g["bottom"] == end]
                 if len(seg) != 1:
-                    raise ValueError(f"via port {ip['name']}: no via segment ending on the ground plane")
+                    raise ValueError(f"via port {ip['name']}: no via segment ending on {end!r}")
                 out[self.n_basis + seg[0], k] = 1.0
         return out
 

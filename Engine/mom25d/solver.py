@@ -132,7 +132,8 @@ def via_impedance(vias, spans, omega, sections, open_seg=None):
     Each segment is cut into its pieces per section; pieces in the same
     section couple, the planes shield sections from each other (antipads
     are not modelled). Open section (air above): quasi-static partial
-    inductances of piece + image in the plane below (= via_inductance).
+    inductances of piece + image in the plane below (= via_inductance), no
+    image without a plane below (z_bottom = -inf).
     Closed section (PEC below and above, height d): parallel-plate modes,
 
         Z_ab = w mu0 l_a l_b / (4 d) H0(2)(k rho)                  (TEM)
@@ -164,6 +165,8 @@ def via_impedance(vias, spans, omega, sections, open_seg=None):
     Z = np.zeros((nv, nv), complex)
     op = np.zeros(nv, bool) if open_seg is None else np.asarray(open_seg, bool)
     for zb, zt, k in sections:
+        image = np.isfinite(zb)
+        zb = zb if image else 0.0
         a1 = np.clip(spans[:, 0], zb, zt) - zb  # piece in local coordinates
         a2 = np.clip(spans[:, 1], zb, zt) - zb
         on = np.nonzero((a2 - a1 > 1e-12 * (zt - zb)) & ~op)[0]
@@ -174,7 +177,9 @@ def via_impedance(vias, spans, omega, sections, open_seg=None):
         if k is None:
             p1, p2 = a1[:, None], a2[:, None]
             q1, q2 = a1[None, :], a2[None, :]
-            L = _filament_mutual_z(p1, p2, q1, q2, r) + _filament_mutual_z(p1, p2, -q2, -q1, r)
+            L = _filament_mutual_z(p1, p2, q1, q2, r)
+            if image:
+                L = L + _filament_mutual_z(p1, p2, -q2, -q1, r)
             Zs = 1j * omega * L
         else:
             la = a2 - a1
@@ -860,7 +865,8 @@ class Solver:
         if missing:
             raise ValueError(f"layout planes {missing} are not planes of the stackup {list(st.planes)}")
         # one dielectric with copper on top: the original single-slab kernels
-        self.single = len(st.layers) == 1 and st.top == "air" and mesh.layer_names == ["top"]
+        self.single = (len(st.layers) == 1 and st.top == "air" and st.bottom == "gnd"
+                       and mesh.layer_names == ["top"])
         self.zl = np.array([st.level_z(n) for n in mesh.layer_names])
         self.thick = {}  # thick metal: mesh layer index -> copper thickness [m]
         for li, lj in enumerate(getattr(mesh, "twin_layer", [])):
@@ -884,6 +890,9 @@ class Solver:
         self.iports = list(getattr(mesh.layout, "internal_ports", []))
         if not self.ports and not self.iports:
             raise ValueError("layout has no ports")
+        if st.bottom == "air" and (self.ports or any(g["bottom"] == "gnd" for g in mesh.via_segments)):
+            raise ValueError("no ground plane in this stack (bottom='air'): feed-line ports and vias to 'gnd' need one; "
+                             "mesh the ground as a metal level and use internal ports")
         self.pm = [PortModel(mesh, p, st.level_h(p.layer)) for p in self.ports]
         # lumped components: internal delta-gap ports, loaded after the solve;
         # via ports add their own columns after the lumped gaps (gap ports are lumped gaps)
@@ -952,7 +961,7 @@ class Solver:
 
     def greens(self, freq):
         st = self.stack
-        zg = st.surface_impedance(freq) if st.ground_loss else 0.0
+        zg = st.surface_impedance(freq) if st.ground_loss and st.bottom == "gnd" else 0.0
         if self.single:
             d = st.layers[0]
             return GroundedSlabGreens(freq, d.eps_r, d.t, d.tand, self.rho_max, zs_ground=zg)
