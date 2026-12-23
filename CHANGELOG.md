@@ -27,7 +27,8 @@
   a via's copper end, the sum of the currents of all vias ending on that copper level was forced to zero: a single
   grounding via, signal via or via port became an open circuit (shunt via at 5 GHz: S21 -0.02 dB instead of -30.8 dB).
   Many vias that carry current both ways (a stitched GCPW line with feed ports) are unaffected; gap ports on stitched pads
-  moved by up to 9 dB in S11. **Results change for lossy models with vias: rerun those with single vias or internal ports.**
+  moved by up to 9 dB in S11. **Results change for lossy models with vias: rerun those with single vias or internal ports.** It also
+  explains why internal ports depended on tan d being exactly 0 (decision 35); `tand_floor` is no longer needed for that.
 
 - **New: shielding box** (`box.py`, `Layout.add_box`, `Layout.add_box_port`, opt-in, decision 39): PEC side walls
   through the whole stack, copper connected to a wall where it reaches it, delta-gap ports at the walls. Dense solver
