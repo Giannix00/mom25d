@@ -100,3 +100,34 @@ def test_shunt_via_vs_openems():
     np.testing.assert_allclose(np.abs(S[:, 0, 0]), np.abs(s11_ref), atol=0.01)
     ang = np.angle(S[:, 0, 0] / s11_ref, deg=True)
     assert np.all(np.abs(ang) < 5)  # ~70 um reference-plane offset (FDTD mesh snapping)
+
+
+@pytest.mark.parametrize("method", ["dense", "hmatrix"])
+def test_via_shorts_with_dielectric_loss(method):
+    """A small loss tangent hardly changes a grounding via. Until 2026-12-23 Im gV(0) was read off c / (4 pi R) with a
+    complex c: any tan d > 0 put ~1e6 ohm in series with every via that ends on copper."""
+    from mom25d import Dielectric, Stackup
+
+    m, S = shunt_via_line(), {}
+    for td in (0.0, 1e-5, 4e-3):
+        for nm, st in (("slab", Substrate(ER, H, td)), ("stack", Stackup([Dielectric(H / 2, ER, td)] * 2, {"top": 2}))):
+            S[td, nm] = Solver(m, st, verbose=False, method=method).sweep([5 * GHz], interp=None).renormalize(50)[0]
+    for nm in ("slab", "stack"):
+        assert abs(S[0.0, nm][1, 0]) < 0.04
+        assert np.abs(S[1e-5, nm] - S[0.0, nm]).max() < 2e-3
+        assert np.abs(S[4e-3, nm] - S[0.0, nm]).max() < 0.02
+        assert np.sum(np.abs(S[4e-3, nm][:, 0]) ** 2) < 1
+
+
+def test_radiation_constant_is_im_gv0_without_loss():
+    from mom25d import Dielectric, Stackup, make_greens
+    from mom25d.solver import _radiation_constant
+
+    st = [Stackup([Dielectric(H, ER, td)] * 3, {"inner": 1, "mid": 2, "top": 3}) for td in (0.0, 4e-3)]
+    g, gl = (make_greens(10 * GHz, s, 0.03) for s in st)
+    for i in range(3):
+        for j in range(3):
+            pr = g.pair(i, j)
+            ref = pr.gV(np.array([0.0 if pr.dz else 1e-6 * g.h]))[0].imag
+            assert _radiation_constant(g, i, j) == pytest.approx(ref, rel=1e-9)
+            assert _radiation_constant(gl, i, j) == pytest.approx(ref, rel=1e-9)

@@ -17,7 +17,7 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 
 | Limitation | Symptom | Do instead / check |
 |---|---|---|
-| Gap and via ports with **tan d exactly 0** in every dielectric (D35) | S11 several dB off, non-passive at some f | Use tan d >= 1e-5 (`Solver(tand_floor=1e-5)` opt-in, or set it in the stack); never "lossless" = 0 with internal ports |
+| Gap and via ports with **tan d exactly 0** (D35): fixed 2026-12-23 (D40) | Before the fix S11 changed by several dB between tan d 0 and 1e-5; the lossy results were the wrong ones | Rerun lossy models with internal ports or single vias made with an older version |
 | Gap-port **parasitics** (bridge + slot) are in S (D35) | S11 -10..-18 dB on a matched line | De-embed with straight reference lines of the same port type (two lengths + a third to check) |
 | **Truncated ground** at a gap port's ground terminal (narrow band, one-via fragments) (D35) | Narrow resonances in missing power, "port failures" | Ground band >= 2-3 mm, drop via-less islands; stitch the terminal |
 | Feed **fit window in a near field** (stub, resistor, bend within ~1 mm of the reference plane) (D28) | Non-reciprocal raw S (|S_ij - S_ji| large), odd Z0 | Longer feeds / larger `margin`; `Solver(z0_recip_min=)`; check raw reciprocity first |
@@ -43,7 +43,7 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 |---|---|---|
 | Rectangular, and the walls run through **every** layer | A cover standing on L1 is not this: below L1 the real board goes on | Use it where the ground under the cover walls is stitched densely; other shapes need a 3-D solver |
 | Box-wall ports include the gap's shunt capacitance, which grows slowly as the mesh is refined | A matched line looks 10 % too long electrically | De-embed with two line lengths, or use feed ports inside the box |
-| **Vias in a box**: published filter with vias (arXiv:2605.18492 Fig. 9 / 10) not reproduced | Upper resonance 2.575 vs 2.566 GHz, lower 2.15 vs 2.11 GHz; S21 at 1 GHz -35 dB vs -57 dB in the paper | The same two paths drawn as plain wall-to-wall strips without vias give -36 dB, so the via model is consistent with that; its position and size are not given in the paper. Cross-check a via model in a box with a 3-D solver before relying on it |
+| **Vias in a box**: the published curve (arXiv:2605.18492 Fig. 10) is not reproduced | S21 at 1 GHz -35 dB, paper -57 dB | openEMS of the same geometry agrees with mom25d (S21 1.0 dB rms, 1.8 dB max, 1-4 GHz; `Models/boxed_filter/crosscheck`), not with the paper |
 | Side walls, cover and floor losses: only the floor's (`ground_loss`) | Q of box modes too high | — |
 | Dense solver, no FreqInterp, no antipads / plane openings / thick metal | NotImplementedError | — |
 
@@ -62,7 +62,7 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 | Limitation | Symptom | Do instead / check |
 |---|---|---|
 | Quasi-static barrel (D15, scaling notes): OK while k1 h is small (~0.3 per 0.254 mm layer at 31 GHz); long through-vias are not full-wave | Via inductance / resonance error at mm-wave on tall vias | Keep via spans short or cross-check in openEMS |
-| A **signal via through a stack of plane openings** (D36: one quasi-static piece over its whole span, image in the plane below, coupled only to other open segments) does not see the coax return of a ground-via cage around it | 2026-10-16, 12-layer board: 1.9 mm L1-L12 via through 1.2 mm openings in ten planes, six-via cage at 0.9 mm, dummy PEC 2 mm below L12: S21 -3.9 to -8.8 dB, S11 -2.6 to -0.9 dB at 17-22 GHz (passive, reciprocal, S11 = S22), i.e. ~1 nH of series inductance where a ~54 ohm coax is expected | Split the model at the outer planes (top / bottom models joined by via ports) and model the caged via as a coax section or in a 3-D solver; validated only for short pad vias over one opening (D36) |
+| A **signal via through a stack of plane openings** (D36: one quasi-static piece over its whole span, image in the plane below, coupled only to other open segments) does not see the coax return of a ground-via cage around it | 2026-10-16, 12-layer board: 1.9 mm L1-L12 via through 1.2 mm openings in ten planes, six-via cage at 0.9 mm, dummy PEC 2 mm below L12: S21 -3.9 to -8.8 dB, S11 -2.6 to -0.9 dB at 17-22 GHz (passive, reciprocal, S11 = S22), i.e. ~1 nH of series inductance where a ~54 ohm coax is expected | First try `add_via(antipad=)` with the cage vias connected to the planes: since D40 a 10-plane test via passes (S21 within 0.5 dB of 0 dB, S11 -18 to -30 dB, 2-30 GHz), but sum of S^2 reaches 1.10 and it is not checked against a 3-D solver. The numbers here predate D40. Else split the model at the outer planes (top / bottom models joined by via ports) and model the caged via as a coax section or in a 3-D solver; validated only for short pad vias over one opening (D36) |
 | A via must attach to the cells **on both sides** if centred on a grid line (D15) | S11 != S22 by ~10 deg on a symmetric layout | `kind="tri"` or off-grid via centres |
 | **Antipads are experimental** (D22) | Plate coupling errors with one frill ring | Use >= the default rings; validate |
 | Without an inner plane in the stack, vias that end on an inner foil go to the ground plane | Wrong return path | Add the plane |
