@@ -66,8 +66,8 @@ def test_z0_recip_min_drops_weak_couplings():
 def test_current_only_fit_on_inverted_line():
     """A strip under a plane with 2 mm of air and a dummy ground below it is
     the mirror image of the open microstrip on top: with v_weight = 0 the
-    fitted eps_eff of both agree (the voltage-based fit of the inverted line
-    does not)."""
+    fitted eps_eff of both agree, and since decision 42 (voltage to the plane
+    above) so does the default voltage-based fit."""
     W, L, h = 0.37 * mm, 12 * mm, 0.185 * mm
     st = Stackup([Dielectric(2 * mm, 1.0), Dielectric(h, 3.54), Dielectric(h, 3.54)],
                  {"low": 1, "top": 3}, planes={"P": 2})
@@ -86,4 +86,5 @@ def test_current_only_fit_on_inverted_line():
     low1 = Solver(line("low"), st, verbose=False).sweep(f, interp=None)
     assert VOLTAGE_WEIGHT == 1.0
     assert low0.eeff[0, 0] == pytest.approx(top.eeff[0, 0], rel=5e-3)
-    assert abs(low1.eeff[0, 0] / top.eeff[0, 0] - 1) > abs(low0.eeff[0, 0] / top.eeff[0, 0] - 1)
+    assert low1.eeff[0, 0] == pytest.approx(top.eeff[0, 0], rel=5e-3)
+    assert low1.z0_line[0, 0].real == pytest.approx(top.z0_line[0, 0].real, rel=0.01)

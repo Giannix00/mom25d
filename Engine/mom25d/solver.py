@@ -631,6 +631,18 @@ def _via_blocks(geom, greens, IVpad, zs=0.0):
     return Zvb, Zvv
 
 
+class _FlippedSection:
+    """Line-voltage kernels to the plane above a closed section (Stackup.flipped_section); zero for other levels."""
+
+    def __init__(self, freq, stack, rho_max):
+        from .layered import LayeredGreens
+
+        self.g = LayeredGreens(freq, stack, rho_max)
+
+    def named(self, a, b):
+        return self.g.pair(a, b) if b in self.g.levels else None
+
+
 # ------------------------------------------------------------------------- ports
 class PortModel:
     """Delta-gap excitation plus current / voltage sampling for one port."""
@@ -940,7 +952,10 @@ class Solver:
         self.iports = list(getattr(mesh.layout, "internal_ports", []))
         if not self.ports and not self.iports:
             raise ValueError("layout has no ports")
-        self.pm = [PortModel(mesh, p, st.level_h(p.layer)) for p in self.ports]
+        # plane the line returns in: below, or above for a line under a close plane (e.g. on the bottom of a board)
+        self.above = [getattr(mesh, "box", None) is None and st.return_above(p.layer) for p in self.ports]
+        self.pm = [PortModel(mesh, p, st.return_line(p.layer)[0] if up else st.level_h(p.layer))
+                   for p, up in zip(self.ports, self.above)]
         # lumped components: internal delta-gap ports, loaded after the solve;
         # via ports add their own columns after the lumped gaps (gap ports are lumped gaps)
         self.lumped = list(getattr(mesh.layout, "lumped", []))
@@ -983,7 +998,8 @@ class Solver:
         # ports with the same line width and layer share gamma and Z0
         self.groups = {}
         for p, port in enumerate(self.ports):
-            hp = st.level_h(port.layer)  # same line: width, layer and coplanar grounds
+            hp = st.return_line(port.layer)[0] if self.above[p] else st.level_h(port.layer)
+            # same line: width, layer and coplanar grounds
             key = (round(port.width / hp, 9), port.layer,
                    port.ground.key(hp) if port.ground is not None else None, port.z0_from)
             self.groups.setdefault(key, []).append(p)
@@ -1215,8 +1231,11 @@ class Solver:
             on = np.nonzero(m.tri_layer == ls)[0]
             if not on.size:
                 continue
-            pr = greens.pair(li, ls)
-            if getattr(pr, "zero", False):
+            if isinstance(greens, _FlippedSection):
+                pr = greens.named(layer, m.layer_names[ls])
+            else:
+                pr = greens.pair(li, ls)
+            if pr is None or getattr(pr, "zero", False):
                 continue
             V = m.verts[on]
             qp = quad_points(V, TRI7_BARY)  # (Nt,K,2)
@@ -1386,17 +1405,26 @@ class Solver:
                 cur.append(x)
             q = self.charges(x, g.omega)
             phi = [None] * npt
+            flipped = {}
             for lay in layers:
                 ps = [p for p in range(npt) if self.ports[p].layer == lay]
-                vp = self.line_voltage(g, q, np.concatenate([self.pm[p].vpts for p in ps]), lay)
+                gl = g
+                if self.above[ps[0]]:  # voltage to the plane above = to the ground of the section upside down
+                    sec = self.stack.section(lay)
+                    if sec not in flipped:
+                        flipped[sec] = _FlippedSection(f, self.stack.flipped_section(sec), self.rho_max)
+                    gl = flipped[sec]
+                vp = self.line_voltage(gl, q, np.concatenate([self.pm[p].vpts for p in ps]), lay)
                 for p, v in zip(ps, np.split(vp, np.cumsum([len(self.pm[p].vpts) for p in ps])[:-1])):
                     phi[p] = v
             Acoef = np.zeros((n, n), complex)
             Bcoef = np.zeros((n, n), complex)
             for members in self.groups.values():
                 port = self.ports[members[0]]
-                hp = self.stack.level_h(port.layer)
-                b0 = analytic.beta(port.width, hp, self.stack.eps_below(port.layer), f)
+                up = self.above[members[0]]
+                hp, er = self.stack.return_line(port.layer) if up else (self.stack.level_h(port.layer),
+                                                                        self.stack.eps_below(port.layer))
+                b0 = analytic.beta(port.width, hp, er, f)
                 # dielectric above the line (buried / stripline) raises eps_eff
                 # beyond the microstrip estimate: search a wider range
                 bnd = (0.7, 1.3) if not self.stack.covered(port.layer) else (0.7, 1.8)
