@@ -439,7 +439,7 @@ class AssemblyGeometry:
             self.Cdiv = sp.csr_matrix((self.cV[ok], (np.nonzero(ok)[0], b[ok])), shape=(nt, nb))
 
 
-def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, geom=None, zs_via=None):
+def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, geom=None, zs_via=None, wave=None):
     """Galerkin MPIE impedance matrix Z (N x N) for RWG basis functions on
     all metal layers (N = Nb RWG edges, followed by one unknown per vertical
     via segment).
@@ -468,6 +468,7 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
     closer than far_factor * size a 3-point rule on the full kernel, and the
     rest a single centroid point (3D distances between layers). `geom` (an
     AssemblyGeometry for this mesh) skips the frequency-independent setup.
+    `wave` (a viawave.ViaWave): full-wave vertical via currents.
     """
     geom = geom or AssemblyGeometry(mesh, block, near_factor, far_factor)
     omega = greens.omega
@@ -537,8 +538,17 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
         if np.any(zs):
             Z[W["idx"], W["idx"]] += (zs[W["idx"]] if np.ndim(zs) else zs) * W["hl"]
     if nv:
-        Z[nb:, :nb], Z[nb:, nb:] = _via_blocks(geom, greens, IVpad, zs if zs_via is None else zs_via)
+        zv = zs if zs_via is None else zs_via
+        if wave is None:
+            Z[nb:, :nb], Z[nb:, nb:] = _via_blocks(geom, greens, IVpad, zv)
+        else:
+            Z[nb:, :nb], Zvv, U, S = wave.rows(greens, IVpad, zv)
+            Z[nb:, nb:] = Zvv + wave.quasi_static(greens, IVpad, zv)
         Z[:nb, nb:] = Z[nb:, :nb].T
+        if wave is not None and S.size:  # eliminate the linear functions
+            SU = np.linalg.solve(S, U.T)
+            for c in range(0, nb + nv, 1024):
+                Z[:, c:c + 1024] -= U @ SU[:, c:c + 1024]
     # the exact Galerkin matrix is symmetric (reciprocity); averaging removes
     # the small asymmetry left by outer quadrature of near-singular terms
     return 0.5 * (Z + Z.T)
@@ -822,7 +832,7 @@ class SweepResult:
 
 class Solver:
     def __init__(self, mesh, substrate, z0=None, verbose=True, method="auto", v_weight=None,
-                 z0_recip_min=None, tand_floor=None):
+                 z0_recip_min=None, tand_floor=None, vias="quasi-static"):
         """mesh      : Mesh built from a Layout with ports
         substrate : Substrate (one dielectric, copper on "top") or Stackup
                     (any number of layers; every mesh layer must be one of its
@@ -847,6 +857,9 @@ class Solver:
                     out at 90-116 ohm from couplings |SI| <= 0.2 that were
                     non-reciprocal by up to 0.28. Set it between the weak and
                     the strong couplings (0.3 there).
+        vias      : "quasi-static" (default) or "full": full-wave vertical
+                    via currents, coupled to the traces and varying linearly
+                    along each segment (viawave.py); dense solver only.
         tand_floor : opt-in (default None): loss tangent given to every
                     dielectric when ALL of them are lossless and the layout
                     has lumped gaps or internal ports. Internal-port results
@@ -856,6 +869,16 @@ class Solver:
                     uniform line before relying on either."""
         from .layered import Stackup
 
+        if vias not in ("quasi-static", "full"):
+            raise ValueError("vias must be 'quasi-static' or 'full'")
+        self.vias_full = vias == "full" and bool(getattr(mesh, "n_vias", 0))
+        self._wave = None
+        if self.vias_full:
+            if method == "hmatrix":
+                raise NotImplementedError("vias='full': dense solver only")
+            method = "dense"
+            if getattr(mesh, "box", None) is not None or getattr(mesh, "n_walls", 0):
+                raise NotImplementedError("vias='full' with a shielding box or thick metal")
         self.mesh = mesh
         self.sub = substrate
         self.stack = substrate if isinstance(substrate, Stackup) else substrate.to_stackup()
@@ -1019,7 +1042,11 @@ class Solver:
         after the via segments when vias pass planes through antipads)."""
         g = greens or self.greens(freq)
         zs, zv = self._zs(freq)
-        Z = assemble(self.mesh, g, zs, geom=self.geometry(), zs_via=zv)
+        if self.vias_full and self._wave is None:
+            from .viawave import ViaWave
+
+            self._wave = ViaWave(self)
+        Z = assemble(self.mesh, g, zs, geom=self.geometry(), zs_via=zv, wave=self._wave)
         nf = getattr(self.mesh, "n_frills", 0)
         if nf:
             from .antipad import FrillModel
