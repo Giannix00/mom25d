@@ -1054,6 +1054,8 @@ class Solver:
             if getattr(self, "_frills", None) is None:
                 self._frills = FrillModel(self)
             C, F = self._frills.blocks(g, g.omega)
+            if self._wave is not None:
+                C, F = self._wave.frill_columns(self._frills, g, C, F)
             nj = Z.shape[0]
             Zx = np.zeros((nj + nf, nj + nf), complex)
             Zx[:nj, :nj] = Z

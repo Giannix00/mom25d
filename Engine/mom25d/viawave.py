@@ -26,20 +26,31 @@ filament ("D": seen at a level; "K": via - via):
 (d: +1 where the unit current leaves the copper, -1 where it arrives). They fall like k^-2 or faster; the k^-2, k^-3, k^-4
 tails are taken out in closed form. Spatial arguments: axis to axis, at least the drill radius (thin-wire kernel).
 
-Not covered: segments through a plane opening (decision 36, still quasi-static), the linear function on segments that end
-on an antipad frill, thick-metal side walls, a shielding box, the compressed solver.
+Antipads: the plate current of a linear function (barrel charge between two planes, part of the capacitance of a caged via)
+enters the frill equations in frill_columns; the uniform part is antipad.FrillModel's.
+
+Not covered: segments through a plane aperture (decision 36, still quasi-static), thick-metal side walls, a shielding box,
+the compressed solver.
 """
 
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import k0 as bk0
+from scipy.special import j0 as bj0
+from scipy.special import jv
 from scipy.special import k1 as bk1
 
+from .antipad import ring_spectrum
 from .aperture import _hankel, _path, _rho_table
 from .constants import C0, EPS0
 from .greens import _csqrt_re_pos
 from .integrals import TRI7_BARY, TRI7_W, quad_points
 from .layered import LayeredGreens
+
+
+def _j0(x):
+    return jv(0, x) if np.any(x.imag) else bj0(x.real)
+
 
 ENDS = {"p": (-1.0, -1.0), "l": (1.0, -1.0)}  # upward current at the bottom, top of the piece
 
@@ -95,8 +106,24 @@ class SectionKernels:
 
         self.spl = CubicSpline(rho, _hankel(rho, rem, _path(k0, kmax_r, tmin, rho_max), 0).T)
 
+    def plate_current(self, kr, top):
+        """k^2 i - s (nf, K) at the PEC below (top=False) or above the section: with the conduction current s it is the
+        total (conduction + displacement) upward current density at the plate, which an antipad's frill sees."""
+        kr = np.asarray(kr, complex)
+        X, u, y, E = self._solve(kr)
+        if top:
+            s = self.a[:, -1] + self.b[:, -1] * self.g.t[-1]
+            i = s[:, None] / u[-1] ** 2 + y[-1] * (X[:, -2] * E[-1] - X[:, -1])
+        else:
+            s = self.a[:, 0]
+            i = s[:, None] / u[0] ** 2 + y[0] * (X[:, 0] - X[:, 1] * E[0])
+        return kr ** 2 * i - s[:, None], s
+
     def _spectral(self, kr):
         """(nf * nl + nf^2, K): D~ of every function at every level, then K^~."""
+        return self._solve(kr, True)
+
+    def _solve(self, kr, kernels=False):
         g, N, nf, nl = self.g, len(self.g.t), self.nf, self.nl
         e, t, nk = g.epsc, g.t, kr.size
         u = np.stack([_csqrt_re_pos(kr ** 2 - k ** 2) for k in g.kk])  # (N, K)
@@ -127,6 +154,8 @@ class SectionKernels:
             A[:, r, 2 * N - 2], A[:, r, 2 * N - 1] = E[-1] * (u0 * y[-1] - 1), -(u0 * y[-1] + 1)
             R[:, r] = (wp[:, -1] - u0 * it[:, -1]).T
         X = np.linalg.solve(A, R).transpose(2, 1, 0)  # (nf, 2N, K)
+        if not kernels:
+            return X, u, y, E
         Aw, Bw = X[:, 0::2], X[:, 1::2]
         w = Aw * E + Bw + wp  # at the top of every layer
         wl = w[:, g.il - 1] if nl else np.zeros((nf, 0, nk), complex)
@@ -183,8 +212,6 @@ class ViaWave:
         op = np.zeros(nv, bool) if geom.via_open is None else np.asarray(geom.via_open, bool)
         self.on = ~op
         self.lin = self.on.copy()  # segments with a linear function
-        for fr in getattr(m, "frills", []):
-            self.lin[[fr["seg_up"], fr["seg_low"]]] = False
         self.xy = np.array([v.xy for v in geom.vias], float).reshape(-1, 2)
         self.rad = np.array([0.5 * v.drill for v in geom.vias])
         # pieces per section: (segment, span index, coefficient of the global l on the local p, l)
@@ -217,8 +244,10 @@ class ViaWave:
         KK = np.zeros((2 * nv, 2 * nv), complex)
         d0 = np.linalg.norm(self.xy[:, None] - self.xy[None], axis=-1)
         rr = np.maximum(d0, np.maximum(self.rad[:, None], self.rad[None, :]))
+        self.secs = {}
         for s, (spans, rows) in self.pieces.items():
             sec = SectionKernels(freq, st.section_stack(s), spans, self.rho_max)
+            self.secs[s] = sec
             seg = np.array([r[0] for r in rows])
             fn = np.array([[2 * r[1], 2 * r[1] + 1] for r in rows])  # local p, l
             co = np.array([[r[2], r[3]] for r in rows])
@@ -268,7 +297,49 @@ class ViaWave:
             Zv += np.diag(np.r_[r, r / 3])
         L = nv + np.nonzero(self.lin)[0]
         U = np.vstack([Zb[L].T, Zv[:nv][:, L]])
-        return Zb[:nv], Zv[:nv, :nv], U, Zv[np.ix_(L, L)]
+        self.schur = U, Zv[np.ix_(L, L)]
+        return Zb[:nv], Zv[:nv, :nv], *self.schur
+
+    def frill_columns(self, fm, greens, C, F):
+        """Antipad frills and the linear functions (barrel charge next to a plane): C and F of antipad.FrillModel after
+        the elimination of the linear functions. Call after rows() at the same frequency."""
+        k0, nv = greens.omega / C0, self.geom.nv
+        Cl = np.zeros((nv, fm.nf), complex)
+        bmax, amin = max(fr["b"] for fr in fm.frills), min(fr["a"] for fr in fm.frills)
+        cache = {}
+        for k, fr in enumerate(fm.frills):
+            o, nr, nodes = fm.offset[k], fr["nr"], fm.nodes[k]
+            for sd, s, eps, *_ in fm.sides[k]:
+                if s not in self.pieces:
+                    continue
+                if (s, sd) not in cache:
+                    sub = greens._sub.get(s) if hasattr(greens, "_sub") else None
+                    kr, wk = fm._path(sub, eps, k0, 400.0 / amin, bmax)
+                    cache[s, sd] = (kr, wk, *self.secs[s].plate_current(kr, sd < 0))
+                kr, wk, pc, sp = cache[s, sd]
+                key = (s, sd, tuple(nodes))
+                if key not in cache:
+                    bes = {}
+                    cache[key] = np.stack([ring_spectrum(j, kr, nodes, bes) for j in range(nr)]) * (wk * kr / (2 * np.pi))
+                    cache[key, "R"] = {}
+                wt, Rs = cache[key], cache[key, "R"]
+                rows = self.pieces[s][1]
+                seg = np.array([r[0] for r in rows])
+                dist = np.round(np.hypot(*(self.xy[seg] - np.asarray(fr["xy"])).T), 12)
+                for d in np.unique(dist):
+                    if d > fr["b"] + 15 * float(np.sum(self.secs[s].g.t)):
+                        continue
+                    if d not in Rs:
+                        Rs[d] = (wt * _j0(kr * d)) @ pc.T  # (nr, functions)
+                        Rs[d][0] += sp * (d <= nodes[0] * (1 + 1e-6))
+                    R = Rs[d]
+                    for q in np.nonzero(dist == d)[0]:
+                        v, sn, c0, c1 = rows[q]
+                        Cl[v, o:o + nr] += sd * (c0 * R[:, 2 * sn] + c1 * R[:, 2 * sn + 1])
+        Cl = Cl[self.lin]
+        U, S = self.schur
+        X = np.linalg.solve(S, Cl)
+        return C - U @ X, F + Cl.T @ X
 
     def quasi_static(self, greens, IVpad, zs=0.0):
         """What the segments through a plane opening keep from the quasi-static model (nv x nv): their partial

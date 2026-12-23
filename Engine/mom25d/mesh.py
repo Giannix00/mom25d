@@ -992,21 +992,22 @@ class Mesh:
         side, which raises the coupling past the via (shunt via, 0.3 mm in a 0.56 mm line on 0.254 mm: 11 % in
         inductance). Costs n - 1 more unknowns per segment; meant for Solver(vias="full"). n = 4 is converged on a
         fine mesh and within 8 % of it with cells as large as the drill; more filaments need cells below drill / 6.
-        Not for vias with antipads or via ports. Call it before making the Solver."""
+        At an antipad the filaments share one frill of the barrel's radius: the barrel is one conductor, so they have the
+        same voltage to the plane and only their total current must continue. Not for via ports. Call it before making
+        the Solver."""
         if n < 3:
             raise ValueError("split_barrels needs at least 3 filaments")
-        if any(v.antipad is not None for v in self.vias):
-            raise NotImplementedError("split_barrels: vias with antipads")
         if any(q["kind"] == "via" for q in getattr(self.layout, "internal_ports", [])):
             raise NotImplementedError("split_barrels: via ports")
         if getattr(self, "barrel_split", 1) != 1:
             raise ValueError("barrels are already split")
-        out = []
-        for v in self.vias:
+        out, self.barrels = [], []
+        for g, v in enumerate(self.vias):
             for k in range(n):
+                self.barrels.append((g, v.xy, 0.5 * v.drill))
                 p = 2 * np.pi * (k + 0.5) / n
                 xy = (v.xy[0] + 0.5 * v.drill * np.cos(p), v.xy[1] + 0.5 * v.drill * np.sin(p))
-                out.append(Via(xy, v.drill / n, v.drill / n, v.name, v.top, v.bottom, v.connect))
+                out.append(Via(xy, v.drill / n, v.drill / n, v.name, v.top, v.bottom, v.connect, v.antipad))
         self.barrel_split = n
         self._vias(out)
         return self
@@ -1027,7 +1028,10 @@ class Mesh:
         rank["gnd"] = -1
         self.via_segments = []
         self.frills = []  # antipad frill nodes: one unknown each, after the via segments
+        split = getattr(self, "barrels", None)  # split_barrels: (barrel, axis, radius) of every filament
+        shared = {}  # (barrel, plane) -> its frill
         for k, (v, att) in enumerate(zip(self.vias, self.via_attach)):
+            g, xy, rad = (k, v.xy, 0.5 * v.drill) if split is None else split[k]
             for n in (v.top, v.bottom) + v.connect:
                 if n not in rank:
                     raise ValueError(f"via layer {n!r} is not in the stack order {order}")
@@ -1044,13 +1048,19 @@ class Mesh:
             conn = [order[hi]] + sorted(conn, key=lambda n: -rank[n]) + [order[lo] if lo >= 0 else "gnd"]
             for a, b in zip(conn[:-1], conn[1:]):
                 if a in frill_at:  # the segment below a frill node
-                    self.frills[-1]["seg_low"] = len(self.via_segments)
+                    fr = shared[g, a]
+                    k0 = len(self.via_segments)
+                    fr["seg_low"] = k0 if split is None else (fr["seg_low"] or []) + [k0]
                 self.via_segments.append(dict(via=k, top=a, bottom=b, top_tris=att.get(a),
                                               bottom_tris=att.get(b)))
                 if b in frill_at:
-                    self.frills.append(dict(via=k, plane=b, seg_up=len(self.via_segments) - 1,
-                                            seg_low=None, a=0.5 * v.drill, b=0.5 * v.antipad_at(b),
-                                            xy=v.xy, nr=FRILL_RINGS))
+                    k0 = len(self.via_segments) - 1
+                    if (g, b) in shared:  # another filament of the same barrel
+                        shared[g, b]["seg_up"].append(k0)
+                        continue
+                    shared[g, b] = dict(via=k, plane=b, seg_up=k0 if split is None else [k0],
+                                        seg_low=None, a=rad, b=0.5 * v.antipad_at(b), xy=xy, nr=FRILL_RINGS)
+                    self.frills.append(shared[g, b])
         self.level_order = list(order)
         self.n_vias = len(self.via_segments)
         self.n_frills = sum(fr["nr"] for fr in self.frills)  # frill unknowns (rings)

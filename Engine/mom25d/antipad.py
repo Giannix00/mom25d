@@ -39,7 +39,7 @@ of thickness t adds ~2 pi eps t / ln(b/a), which is not modelled.
 
 import numpy as np
 from scipy.interpolate import CubicSpline
-from scipy.special import hankel2, j0, j1, jv, kv, struve
+from scipy.special import hankel2, ive, j0, j1, jv, kv, kve, struve
 
 from .constants import C0, EPS0, MU0
 from .greens import _csqrt_re_pos, _gauss_panels
@@ -278,9 +278,9 @@ class FrillModel:
                         F[o:o + nr, o2:o2 + nr2] -= 1j * omega * ((wt * (wk * EPS0 * kr**2 * ytr * J * kr))
                                                                   @ wt2.T) / (2 * np.pi)
                 if sd > 0:
-                    C[nb + fr["seg_up"], o] += -1.0  # via current down, against n = +z
+                    C[nb + np.atleast_1d(fr["seg_up"]), o] += -1.0  # via current down, against n = +z
                 else:
-                    C[nb + fr["seg_low"], o] += 1.0  # via current down, along n = -z
+                    C[nb + np.atleast_1d(fr["seg_low"]), o] += 1.0  # via current down, along n = -z
                 levels = [n for n in m.layer_names if level_sec[n] == s]
                 if levels and sub is not None:
                     self._charges(C, o, nr, fr, sub, levels, plate, kr, wk, wt, qp, qw, cen, geom, m)
@@ -360,6 +360,10 @@ class FrillModel:
         area = np.array([ring_area(j, nodes) for j in range(nr)])
         gown = np.stack([_gn(nn, kt, d, rr) for nn in n])  # (n, R)
         Gown = (wj * (ww * 2 * np.pi * rr)) @ gown.T  # (nr, n)
+        Gring, own = None, None
+        if isinstance(fr["seg_up"], list):  # split barrel (Mesh.split_barrels): all its segments, whatever their span
+            own = {q for q, w in enumerate(geom.vias)
+                   if abs(np.hypot(w.xy[0] - xy[0], w.xy[1] - xy[1]) - a) < 1e-6 * a}
         for mseg, (z0, z1) in enumerate(geom.via_spans):
             a1, a2 = np.clip(z0, zb, zt) - zb, np.clip(z1, zb, zt) - zb
             if a2 - a1 <= 1e-12 * d:
@@ -369,6 +373,10 @@ class FrillModel:
             cn = np.where(n == 0, a2 - a1, (np.sin(kn * a2) - np.sin(kn * a1)) / np.where(n == 0, 1, kn))
             if dist < 1e-9:
                 G = Gown
+            elif own is not None and mseg in own:  # filaments on this barrel's wall: a ring of radius a
+                if Gring is None:
+                    Gring = (wj * (ww * 2 * np.pi * rr)) @ np.stack([_gn_ring(nn, kt, d, rr, a) for nn in n]).T
+                G = Gring
             else:
                 G = np.outer(area, [_gn(nn, kt, d, np.array([dist]))[0] for nn in n])
             Az = -MU0 * (G @ (epsn / d * np.cos(kn * zp) * cn))  # (nr,) Int w_j A_z dA per unit current
@@ -382,3 +390,13 @@ def _gn(n, kt, d, r):
         return hankel2(0, kt * r) / 4j
     q = np.sqrt((n * np.pi / d) ** 2 - kt**2 + 0j)
     return kv(0, q * r) / (2 * np.pi)
+
+
+def _gn_ring(n, kt, d, r, a):
+    """_gn for a current spread evenly over a ring of radius a (addition theorem, order 0)."""
+    r = np.maximum(np.asarray(r, float), 1e-12)
+    lo, hi = np.minimum(r, a), np.maximum(r, a)
+    if n == 0:
+        return jv(0, kt * lo) * hankel2(0, kt * hi) / 4j
+    q = np.sqrt((n * np.pi / d) ** 2 - kt**2 + 0j)
+    return ive(0, q * lo) * kve(0, q * hi) * np.exp(np.abs((q * lo).real) - q * hi) / (2 * np.pi)

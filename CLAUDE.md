@@ -824,6 +824,11 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       up its far side. Shown by a magnetostatic surface model (air, long strip): full barrel 22.2, uniform 14.9, uniform +
       cos + sin 22.7 um x mu0. The disc attachment hides part of it (19.2). Fixed by `split_barrels(4)` (air: 24.3-24.5 for
       n = 4, 6, 8).
+    - Antipads: the filaments share the barrel's frill (one conductor: one voltage, only the total current continues), and
+      the linear functions couple to it through k^2 i - s at the plate (`plate_current`, `frill_columns`). Without the
+      latter the barrel's charge between two planes was missing. Caged via shorted at the lowest plane, phase of S11 at
+      30 GHz: ten planes 98 -> 77 deg, openEMS 65-71; five planes -139 deg, openEMS -134 to -147. 1.10 power gain seen on the
+      two-port version comes from ports on lines below their reference plane (a plain line there shows it), not the via.
     Neither alone is right: use both. The openEMS bracket is the PEC edge on a mesh line / a third of a cell inside.
 
 ## Validation baseline (keep these numbers when changing things)

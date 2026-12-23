@@ -82,6 +82,57 @@ def test_split_full_wave_via_vs_openems(er):
     assert np.all(p < 1.002)
 
 
+def caged(planes, f, split=4):
+    """Shorted caged via: L1 line -> 0.3 mm via through planes - 1 openings of 1.2 mm -> lowest plane; six cage vias."""
+    n = planes  # dielectrics; the lowest plane is the ground
+    st = Stackup([Dielectric(0.17 * mm, 3.4, 0.004)] * n, {"L1": n}, "air", planes={f"P{k}": k for k in range(1, n)})
+    lay, w = Layout(), 0.36 * mm
+    for p in st.planes:
+        lay.add_plane(p)
+    lay.add_rect(-2 * mm, -w / 2, 0, w / 2, layer="L1")
+    lay.add_port("1", (-2 * mm, 0), "-x", w, 8 * mm, layer="L1", margin=1.2 * mm)
+    lay.add_via(0, 0, drill=0.3 * mm, pad=0.5 * mm, top="L1", bottom="gnd", antipad=1.2 * mm)
+    pl = [f"P{k}" for k in range(1, n)]
+    for a in np.pi / 6 + np.arange(6) * np.pi / 3:
+        lay.add_via(0.9 * mm * np.cos(a), 0.9 * mm * np.sin(a), drill=0.3 * mm, pad=0.3 * mm, top=pl[-1], bottom="gnd",
+                    connect=tuple(pl[:-1]))
+    m = lay.mesh(0.25 * mm, 0.06 * mm, kind="tri").split_barrels(split)
+    s = Solver(m, st, verbose=False, vias="full")
+    return s, s.sweep(np.asarray(f), interp=None)
+
+
+def test_caged_via_vs_openems():
+    """Phase of S11 [deg] at 10, 20, 30 GHz between two openEMS meshes (tests/data/ref_caged_via_openems.py), +- 6 deg."""
+    pytest.importorskip("triangle")
+    s, r = caged(5, [10 * GHz, 20 * GHz, 30 * GHz])
+    assert len(s.mesh.frills) == 4 and len(s.mesh.frills[0]["seg_up"]) == 4
+    z = r.z0_line[:, 0].real
+    a = np.array([np.angle(r.renormalize(z[i])[i, 0, 0], deg=True) for i in range(3)])
+    assert np.all(a > np.array([61.8, -46.3, -147.2]) - 6) and np.all(a < np.array([67.6, -36.3, -134.0]) + 6)
+
+
+def test_plate_current_agrees_with_the_frill_model():
+    """Uniform via current in a closed section -> antipad frill: spectral form (viawave) against the mode sum (antipad)."""
+    from mom25d.antipad import ring_spectrum
+    from mom25d.viawave import _j0
+
+    pytest.importorskip("triangle")
+    s, _ = caged(3, [20 * GHz])
+    g = s.greens(20 * GHz)
+    s.impedance(20 * GHz, g)
+    W, fm = s._wave, s._frills
+    C, _ = fm.blocks(g, g.omega)
+    fr = fm.frills[0]
+    sd, sec, eps, t, far, plate = next(q for q in fm.sides[0] if q[4] == "pec")
+    kr, wk = fm._path(g._sub.get(sec), eps, g.omega / C0, 400 / fr["a"], fr["b"])
+    pc, sp = W.secs[sec].plate_current(kr, sd < 0)
+    q = fr["seg_low" if sd < 0 else "seg_up"][0]
+    fn = 2 * next(x[1] for x in W.pieces[sec][1] if x[0] == q)
+    R = np.array([(ring_spectrum(j, kr, fm.nodes[0]) * wk * kr / (2 * np.pi) * _j0(kr * fr["a"]) * pc[fn]).sum() for j in range(4)])
+    R[0] += sp[fn]
+    np.testing.assert_allclose(sd * R, C[s.mesh.n_basis + q, :4], atol=1e-4)
+
+
 def test_split_barrels_refuses_what_it_cannot_do():
     lay = Layout()
     lay.add_rect(-1 * mm, -1 * mm, 1 * mm, 1 * mm)
