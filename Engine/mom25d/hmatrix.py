@@ -17,8 +17,12 @@ The dense solver stores Z (16 N^2 bytes) and factors it in O(N^3); beyond
   sparse matrix;
 - via and antipad unknowns (few) stay dense, computed exactly.
 
-Solve: GMRES preconditioned by a sparse LU of the near-field matrix (all
-right-hand sides, incl. lumped gaps). Memory and fill time grow roughly
+Solve: GMRES preconditioned by a sparse LU of the strongest near couplings
+(all right-hand sides, incl. lumped gaps). Dropping whole matrix entries
+gives charge-free (loop) currents a spurious charge term ~ 1/omega and
+hundreds of iterations at low frequency; the charge part is therefore
+truncated by triangle pairs, div^T K div, which keeps loops free of charge
+(decision 43). Memory and fill time grow roughly
 as N log N.
 """
 
@@ -149,7 +153,11 @@ class HOperator:
     SMALL = 64  # far blocks with a side <= SMALL are stored dense (ACA would not pay)
     CEN = 10.0  # centroid rule for far blocks this many triangle sizes apart (dense far tier)
     ACCEPT = 1.0  # a stalled GMRES solve is accepted at residual <= ACCEPT * tol
-    PREC_SIZES = 6.0  # preconditioner: near entries within this many cell sizes (3: 30x more GMRES its)
+    NAME = "H-matrix"
+    split_charge = False  # charge coupling kept apart, by triangle pairs (pfft.py)
+    PREC_CHARGE = True  # preconditioner with the charge part truncated by triangle pairs; False: plain entries
+    PREC_SIZES = 6.0  # plain preconditioner: near entries within this many cell sizes (3: 30x more GMRES its)
+    PREC_SIZES_CHARGE = 2.0  # the same for the charge-consistent one (3: 7 instead of 9 its, more fill)
 
     def __init__(self, solver, leaf=48, eta=1.0, tol=1e-4, near_factor=3.0, far_factor=10.0,
                  block=32, verbose=True):
@@ -195,7 +203,7 @@ class HOperator:
         nodes = []
         root = _tree(np.arange(nb), pos, self.bsize, leaf, nodes)
         far, near = [], []
-        _partition(root, root, eta, far, near)
+        self._split(root, eta, far, near)
         seen, self.far = set(), []
         for a, b in far:  # each unordered pair once
             key = (min(a.id, b.id), max(a.id, b.id))
@@ -207,9 +215,14 @@ class HOperator:
             nbr.setdefault(a.id, (a, []))[1].append(b)
         self._near_setup(nbr, near_factor, far_factor, block)
         self._pad_setup(near_factor, far_factor, block)
+        if self.PREC_CHARGE:
+            self._charge_setup()
         if verbose:
-            print(f"  H-matrix: {len(nodes)} clusters, {len(self.far)} far blocks, "
+            print(f"  {self.NAME}: {len(nodes)} clusters, {len(self.far)} far blocks, "
                   f"{len(near)} near leaf pairs, setup {time.time() - t0:.1f}s")
+
+    def _split(self, root, eta, far, near):
+        _partition(root, root, eta, far, near)
 
     # ------------------------------------------------------------ geometry
     def _chunks(self, test, src, near_factor, far_factor, block):
@@ -274,6 +287,46 @@ class HOperator:
         if self.nv:
             alltri = np.arange(g.nt)
             self.pad_chunks = self._chunks(g.pad_tris, alltri, near_factor, far_factor, block)
+
+    def _kept(self, i, j, sizes):
+        d = np.linalg.norm(self.bpos[i] - self.bpos[j], axis=1)
+        return d <= sizes * np.maximum(self.bsize[i], self.bsize[j])
+
+    def _charge_setup(self):
+        """Triangle pairs K whose charge coupling the preconditioner keeps: all pairs of triangles of two RWGs that are
+        within PREC_SIZES_CHARGE cell sizes. Their integrals come for free from the near fill (`where` per chunk)."""
+        g, nt = self.geom, self.geom.nt
+        ii, jj = [], []
+        for rows, cols, _, _, _ in self.leaves:
+            i, j = np.repeat(rows, cols.size), np.tile(cols, rows.size)
+            k = self._kept(i, j, self.PREC_SIZES_CHARGE)
+            ii.append(i[k])
+            jj.append(j[k])
+        ii, jj = np.concatenate(ii), np.concatenate(jj)
+        kept = sp.csr_matrix((np.ones(ii.size, np.float32), (ii, jj)), shape=(self.nb, self.nb))
+        inc = abs(sp.csr_matrix(g.Cdiv)).tocsr()
+        inc.data = np.ones(inc.data.size, np.float32)
+        K = (inc @ kept @ inc.T).tocsr()
+        K = (K + K.T).tocsr()
+        K.sort_indices()
+        self._set_pattern(K)
+
+    def _set_pattern(self, K):
+        """Triangle-pair pattern K (csr) and, per chunk of the near fill, where its integrals go."""
+        g, nt = self.geom, self.geom.nt
+        self._K = (K.indptr, K.indices)
+        idx = sp.csr_matrix((np.arange(1, K.nnz + 1), K.indices, K.indptr), shape=(nt, nt))
+        self._where = []
+        for rows, cols, src, _, ch in self.leaves:
+            w = []
+            for c in ch:
+                M = idx[c[1]][:, src].tocoo()
+                w.append((M.row, M.col, M.data - 1))
+            self._where.append(w)
+        self.div = sp.csr_matrix(g.Cdiv)
+        if self.nv:
+            D = sp.coo_matrix(g.Dvia)
+            self.div = sp.hstack([self.div, sp.csr_matrix((D.data, (g.pad_tris[D.row], D.col)), shape=(nt, self.nv))]).tocsr()
 
     # ------------------------------------------------------------ assembly
     def _chunk(self, greens, lt, pb, r, groups, wo, Xw, src, need_A=True):
@@ -376,15 +429,21 @@ class HOperator:
         g = self.geom
         cA, cV = g.cA, g.cV
         ii, jj, vv = [], [], []
-        for rows, cols, src, col_loc, ch in self.leaves:
+        Kd = np.zeros(self._K[1].size, complex) if self.PREC_CHARGE else None
+        for kl, (rows, cols, src, col_loc, ch) in enumerate(self.leaves):
             blk = np.zeros((rows.size, cols.size), complex)
-            for lt, pb, r, groups, wo, Xw, row_loc in ch:
+            for kc, (lt, pb, r, groups, wo, Xw, row_loc) in enumerate(ch):
                 if _fast.ENABLED:
-                    vals, _ = _fast.chunk_vals(greens, lt, pb, r, groups, wo, g.V, cA, cV, src, omega, jwmu,
-                                               inv_jwe)
+                    vals, IV = _fast.chunk_vals(greens, lt, pb, r, groups, wo, g.V, cA, cV, src, omega, jwmu,
+                                                0j if self.split_charge else inv_jwe)
                     _fast.scatter(blk, vals, row_loc, col_loc)
+                else:
+                    IA, IV = self._chunk(greens, lt, pb, r, groups, wo, Xw, src)
+                if Kd is not None:
+                    a, c, k = self._where[kl][kc]
+                    Kd[k] = IV[a, c]
+                if _fast.ENABLED:
                     continue
-                IA, IV = self._chunk(greens, lt, pb, r, groups, wo, Xw, src)
                 vals = (jwmu * cA[pb][:, None, :, None] * cA[src][None, :, None, :] * IA
                         + inv_jwe * cV[pb][:, None, :, None] * cV[src][None, :, None, :] * IV[:, :, None, None])
                 Rl = np.broadcast_to(row_loc[:, None, :, None], vals.shape)
@@ -459,6 +518,7 @@ class HOperator:
         self.Zxb = np.zeros((nx - self.na, self.nb), complex)  # via / frill rows (dense)
         self.Zab = None  # aperture rows: sparse (na x nb)
         self.Zxx = np.zeros((nx, nx), complex)
+        IVvv = None
         if self.nv:
             from .solver import _via_blocks
 
@@ -472,6 +532,7 @@ class HOperator:
                     _, IV = self._chunk(greens, lt, pb, r, groups, wo, Xw, alltri, need_A=False)
                 IVpad[g.pad_pos[pb]] = IV
             Zvb, Zvv = _via_blocks(g, greens, IVpad, zs if zs_via is None else zs_via)
+            IVvv = np.asarray(g.Dvia.T @ IVpad[:, g.pad_tris] @ g.Dvia)
             self.Zxb[:self.nv] = Zvb
             self.Zxx[:self.nv, :self.nv] = Zvv
         if self.nf:
@@ -498,8 +559,15 @@ class HOperator:
         self.Zxx = 0.5 * (self.Zxx + self.Zxx.T)
         self.stats = dict(near_nnz=self.near.nnz, far_entries=nent, dense_equiv=self.N**2,
                           t_near=t1 - t0, t_far=t2 - t1, t_extra=time.time() - t2)
+        if Kd is not None:  # div^T K div / (j omega eps0): RWG and via unknowns
+            K = sp.csr_matrix((Kd, self._K[1], self._K[0]), shape=(g.nt, g.nt))
+            self._charge_done(0.5 * (K + K.T), inv_jwe)
+            self._Qvv = None if IVvv is None else 0.5 * inv_jwe * (IVvv + IVvv.T)
         self._prec = None
         return self
+
+    def _charge_done(self, K, inv_jwe):
+        self._Q = (inv_jwe * (self.div.T @ K @ self.div)).tocsr()
 
     # --------------------------------------------------------------- solve
     def matvec(self, x):
@@ -532,14 +600,24 @@ class HOperator:
             # LU of the whole near matrix filled in badly (99 s at N 10^4);
             # the dominant local couplings are enough to precondition
             nr = self.near.tocoo()
-            d = np.linalg.norm(self.bpos[nr.row] - self.bpos[nr.col], axis=1)
-            keep = d <= self.PREC_SIZES * np.maximum(self.bsize[nr.row], self.bsize[nr.col])
+            keep = self._kept(nr.row, nr.col, self.PREC_SIZES_CHARGE if self.PREC_CHARGE else self.PREC_SIZES)
             Pm = sp.csr_matrix((nr.data[keep], (nr.row[keep], nr.col[keep])), shape=nr.shape)
+            nv = self.nv
+            if self.PREC_CHARGE:  # exact where kept, elsewhere the charge part of the kept triangle pairs
+                Q = self._Q[:nb, :nb]
+                if not self.split_charge:  # already in the kept entries
+                    Q = Q - Q.multiply(sp.csr_matrix((np.ones(Pm.nnz), Pm.indices, Pm.indptr), shape=Pm.shape))
+                Pm = Pm + Q
             if nx:  # couple the extras through their strongest entries only
                 Zxb = self.Zxb.copy()
                 thr = 1e-3 * np.abs(Zxb).max(axis=1, keepdims=True)
                 Zxb[np.abs(Zxb) < thr] = 0
+                Zxx = self.Zxx
                 Xs = sp.csr_matrix(Zxb)
+                if self.PREC_CHARGE and nv:  # vias couple to the traces by charge only
+                    Xs = sp.vstack([self._Q[nb:, :nb], Xs[nv:]])
+                    Zxx = Zxx.copy()
+                    Zxx[:nv, :nv] += self._Q[nb:, nb:].toarray() - self._Qvv
                 if self.Zab is not None:
                     Za = self.Zab.tocoo()
                     rmax = np.zeros(Za.shape[0])
@@ -547,16 +625,26 @@ class HOperator:
                     keep = np.abs(Za.data) >= 1e-3 * rmax[Za.row]
                     Xs = sp.vstack([Xs, sp.csr_matrix((Za.data[keep], (Za.row[keep], Za.col[keep])),
                                                       shape=Za.shape)])
-                Pm = sp.bmat([[Pm, Xs.T], [Xs, sp.csr_matrix(self.Zxx)]])
+                Pm = sp.bmat([[Pm, Xs.T], [Xs, sp.csr_matrix(Zxx)]])
             t = time.time()
+            Pm = Pm.tocsc()
+            kind = None
             try:
-                lu = spla.splu(Pm.tocsc(), permc_spec="COLAMD")
-                self._prec = lu.solve
-                kind = "sparse LU"
+                # complex symmetric pattern: minimum degree without pivoting has 3x less fill than COLAMD with
+                # pivoting and is ~5x faster; checked with one solve
+                lu = spla.splu(Pm, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options=dict(SymmetricMode=True))
+                v = np.random.default_rng(0).standard_normal(Pm.shape[0]).astype(complex)
+                if np.linalg.norm(Pm @ lu.solve(v) - v) < 1e-6 * np.linalg.norm(v):
+                    self._prec, kind = lu.solve, "sparse LU"
             except (MemoryError, RuntimeError):
-                ilu = spla.spilu(Pm.tocsc(), drop_tol=1e-5, fill_factor=20)
-                self._prec = ilu.solve
-                kind = "ILU"
+                pass
+            if kind is None:
+                try:
+                    lu = spla.splu(Pm, permc_spec="COLAMD")
+                    self._prec, kind = lu.solve, "sparse LU (pivoted)"
+                except (MemoryError, RuntimeError):
+                    ilu = spla.spilu(Pm, drop_tol=1e-5, fill_factor=20)
+                    self._prec, kind = ilu.solve, "ILU"
             self.stats["precond"] = f"{kind} {time.time() - t:.1f}s ({Pm.nnz / 1e6:.1f} M nnz)"
         return self._prec
 
@@ -600,7 +688,7 @@ class HOperator:
         s = self.stats
         za = self.Zab.nnz if getattr(self, "Zab", None) is not None else 0
         ratio = (s["near_nnz"] + s["far_entries"] + self.Zxb.size + self.Zxx.size + za) / s["dense_equiv"]
-        return (f"H-matrix: near {s['near_nnz'] / 1e6:.1f} M + far {s['far_entries'] / 1e6:.1f} M entries "
+        return (f"{self.NAME}: near {s['near_nnz'] / 1e6:.1f} M + far {s['far_entries'] / 1e6:.1f} M entries "
                 f"({100 * ratio:.1f} % of dense), near {s['t_near']:.1f}s far {s['t_far']:.1f}s "
                 f"extra {s['t_extra']:.1f}s, {s.get('precond', '')}, "
                 f"GMRES its {s.get('gmres_iterations', '')}")

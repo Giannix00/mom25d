@@ -853,7 +853,8 @@ class Solver:
                     of each port (recommended); or a sequence of fixed
                     per-port reference impedances.
         method    : "dense" (Z + LU), "hmatrix" (compressed Z + GMRES,
-                    hmatrix.py) or "auto": hmatrix above HMATRIX_N unknowns
+                    hmatrix.py), "pfft" (far couplings by FFT, pfft.py;
+                    opt-in) or "auto": hmatrix above HMATRIX_N unknowns
                     or when a dense Z would not fit in memory.
         v_weight  : weight of the line voltage in the wave fit (fit_waves;
                     default VOLTAGE_WEIGHT = 1). 0 fits the feed currents
@@ -886,7 +887,7 @@ class Solver:
         self.vias_full = vias == "full" and bool(getattr(mesh, "n_vias", 0))
         self._wave = None
         if self.vias_full:
-            if method == "hmatrix":
+            if method in ("hmatrix", "pfft"):
                 raise NotImplementedError("vias='full': dense solver only")
             method = "dense"
             if getattr(mesh, "box", None) is not None or getattr(mesh, "n_walls", 0):
@@ -920,7 +921,7 @@ class Solver:
         if self.box is not None:
             if getattr(mesh, "n_ap", 0) or any(v.antipad for v in mesh.vias) or getattr(mesh, "n_walls", 0):
                 raise NotImplementedError("shielding box with plane openings, antipads or thick metal")
-            if method == "hmatrix":
+            if method in ("hmatrix", "pfft"):
                 raise NotImplementedError("shielding box: dense solver only")
             method = "dense"
             a, b = self.box[2] - self.box[0], self.box[3] - self.box[1]
@@ -972,8 +973,8 @@ class Solver:
             self.iport_index = [names.index(ip["name"]) if ip["kind"] == "gap" else col[k]
                                 for k, ip in enumerate(self.iports)]
         self.values = {}  # per-sweep overrides of lumped values
-        if method not in ("auto", "dense", "hmatrix"):
-            raise ValueError("method must be 'auto', 'dense' or 'hmatrix'")
+        if method not in ("auto", "dense", "hmatrix", "pfft"):
+            raise ValueError("method must be 'auto', 'dense', 'hmatrix' or 'pfft'")
         if method == "auto":
             from .freqinterp import _available_memory
 
@@ -1113,10 +1114,12 @@ class Solver:
         how = "fill"
         if excitations is None:
             excitations = self.port_excitations()
-        if self.method == "hmatrix" and Z is None:
+        if self.method in ("hmatrix", "pfft") and Z is None:
             from .hmatrix import HOperator
 
             if self._hop is None:
+                if self.method == "pfft":
+                    from .pfft import PFFTOperator as HOperator
                 self._hop = HOperator(self, verbose=self.verbose)
             self._hop.assemble(g, *self._zs(freq))
             t2 = time.time()
@@ -1266,7 +1269,7 @@ class Solver:
         workspace (3 N x N complex128; 4 above N ~32.8 k, see _dense_solve), plus the FreqInterp anchors kept at
         once (order + 1 of them, complex128 or complex64). None for the
         H-matrix method (its memory depends on the compression)."""
-        if self.method == "hmatrix":
+        if self.method in ("hmatrix", "pfft"):
             return None
         n = int(self.mesh.n_unknowns)
         # above 2 N^2 >= 2^31 the solve goes through numpy's ILP64 LAPACK, which copies Z once more (_dense_solve):
@@ -1334,7 +1337,7 @@ class Solver:
         self.values = dict(values or {})
         if self.box is not None and interp not in (None, "auto"):
             raise NotImplementedError("shielding box: no FreqInterp (Z is not smooth across box resonances)")
-        if self.method == "hmatrix" or getattr(self.mesh, "n_ap", 0) or self.box is not None:
+        if self.method in ("hmatrix", "pfft") or getattr(self.mesh, "n_ap", 0) or self.box is not None:
             interp = None  # FreqInterp stores dense matrices (and has no aperture rows)
         if isinstance(interp, str):
             if interp != "auto":
