@@ -978,6 +978,12 @@ reference cases (e.g. coupled lines) before trusting new features.
 
 ## Open items / next steps
 
+**From 2026-12-23 (FFT solver, decision 43):**
+- **To do: thick metal in the FFT solver** (`method="pfft"` with `Layout.add_thickness`, decision 30; today it raises an error). A side-wall
+  basis has its two halves on two levels: project each half on its own level's grid (the charge part is per triangle and already
+  allows it), keep the walls' vertical currents as the sparse near term they are. Test: thick GCPW, FFT == dense, as `test_thick.py`.
+- 30 GHz iterations (about 45 per port), all ports solved together, `method="auto"` choosing the FFT.
+
 **From 2026-10-14 (internal ports / aperture models, decision 35):**
 - Root cause of the tan d = 0 internal-port error (kernel path for real-axis poles near the gap).
 - Large plane openings (decision 37 open point).
