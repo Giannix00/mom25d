@@ -815,6 +815,17 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     now give the same S for tan d 0, 1e-5 and (within the loss) 0.004. Why it stayed hidden: the via tests were lossless,
     and fenced lines have vias in both directions (pair of fenced GCPW lines, 20 / 29 GHz: <= 0.1 dB change).
 
+41. **Full-wave vias and split barrels** (2026-12-23, `viawave.py`, `Mesh.split_barrels`; opt-in). Two separate errors
+    of the default via, which partly cancel in a shunt via on eps_r 3.66 below ~5 GHz:
+    - *No coupling of the vertical current to the traces* (gV used where the voltage kernel gW belongs): with a dielectric
+      the inductance L = Z0 |S21| / 2w rises with frequency (20.6 / 23.5 / 25.9 um x mu0 at 3.75 / 8.25 / 12.75 GHz; openEMS
+      falls, 21.0-23.6 / 20.1-22.6 / 19.1-21.6). Zero in air. Fixed by `vias="full"`.
+    - *Uniform current round the barrel*: under a through line the real barrel also carries current down its near side and
+      up its far side. Shown by a magnetostatic surface model (air, long strip): full barrel 22.2, uniform 14.9, uniform +
+      cos + sin 22.7 um x mu0. The disc attachment hides part of it (19.2). Fixed by `split_barrels(4)` (air: 24.3-24.5 for
+      n = 4, 6, 8).
+    Neither alone is right: use both. The openEMS bracket is the PEC edge on a mesh line / a third of a cell inside.
+
 ## Validation baseline (keep these numbers when changing things)
 
 - εr=1 slab vs images: < 1e-6 (relative to 1/4πR), 1–30 GHz.

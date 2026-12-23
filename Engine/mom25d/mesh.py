@@ -985,6 +985,32 @@ class Mesh:
             t = t[on[t]]
         return t
 
+    def split_barrels(self, n=4):
+        """Model every via as `n` parallel filaments on its barrel wall (radius drill / (2 n) each: together they have
+        the inductance of the barrel), so the current may differ round the barrel. A single filament carries one
+        uniform current; the real barrel under a through line also carries current down its near side and up its far
+        side, which raises the coupling past the via (shunt via, 0.3 mm in a 0.56 mm line on 0.254 mm: 11 % in
+        inductance). Costs n - 1 more unknowns per segment; meant for Solver(vias="full"). n = 4 is converged on a
+        fine mesh and within 8 % of it with cells as large as the drill; more filaments need cells below drill / 6.
+        Not for vias with antipads or via ports. Call it before making the Solver."""
+        if n < 3:
+            raise ValueError("split_barrels needs at least 3 filaments")
+        if any(v.antipad is not None for v in self.vias):
+            raise NotImplementedError("split_barrels: vias with antipads")
+        if any(q["kind"] == "via" for q in getattr(self.layout, "internal_ports", [])):
+            raise NotImplementedError("split_barrels: via ports")
+        if getattr(self, "barrel_split", 1) != 1:
+            raise ValueError("barrels are already split")
+        out = []
+        for v in self.vias:
+            for k in range(n):
+                p = 2 * np.pi * (k + 0.5) / n
+                xy = (v.xy[0] + 0.5 * v.drill * np.cos(p), v.xy[1] + 0.5 * v.drill * np.sin(p))
+                out.append(Via(xy, v.drill / n, v.drill / n, v.name, v.top, v.bottom, v.connect))
+        self.barrel_split = n
+        self._vias(out)
+        return self
+
     def assign_levels(self, order):
         """Split vias into vertical segments for a stack order (metal layer
         and inner plane names, bottom to top; "gnd" is below all of them).

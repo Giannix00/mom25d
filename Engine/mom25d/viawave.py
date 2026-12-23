@@ -1,0 +1,290 @@
+"""Full-wave vertical via currents (Solver(vias="full")).
+
+A vertical current s(z) (upward) only drives the TM transmission line of the stack. With E_t = grad F (a vertical current
+has no curl-type transverse field), F~ = -w / (jw eps0) and TL current jk i, layer k (eps_r = e, u^2 = k^2 - e k0^2):
+
+    dw/dz = -(u^2 / e) i + s / e,     di/dz = -e w,      w = 0 on PEC,  i = w / u0 under an air half-space
+    E_z~ = -(s - k^2 i) / (jw eps0 e)
+
+So every reaction of a via is one scalar kernel (no xz, yz components needed):
+
+    via - RWG :  -(1 / jw eps0) <div f, w_n(z_level)>
+    via - via :   (1 / jw eps0) K_mn,  K~_mn = sum_layers (1/e) Int s_m (s_n - k^2 i_n) dz
+
+both exact in the stack: vector potential of the via at the traces, retardation, surface and parallel-plate waves,
+barrel charge. Each segment carries a pulse p (the existing unknown, current down) and a linear function l (down at the
+top, up at the bottom), eliminated by a Schur complement, so the unknowns of the solver stay the same. Via ports drive the
+middle of their segment (l = 0 there).
+
+The charge that enters / leaves at a copper level is spread over the triangles in the hole (solver._via_blocks) through
+gV. The kernels tabulated here are what is left after taking the same charge as a ring of the drill radius off the
+filament ("D": seen at a level; "K": via - via):
+
+    D_n(level i) = -w_n(i) - sum_a d_na gV(i, a)
+    K^_mn        = K_mn - sum_ab d_ma d_nb gV(a, b) - sum_a d_ma D_n(a) - sum_b d_nb D_m(b)
+
+(d: +1 where the unit current leaves the copper, -1 where it arrives). They fall like k^-2 or faster; the k^-2, k^-3, k^-4
+tails are taken out in closed form. Spatial arguments: axis to axis, at least the drill radius (thin-wire kernel).
+
+Not covered: segments through a plane opening (decision 36, still quasi-static), the linear function on segments that end
+on an antipad frill, thick-metal side walls, a shielding box, the compressed solver.
+"""
+
+import numpy as np
+from scipy.interpolate import CubicSpline
+from scipy.special import k0 as bk0
+from scipy.special import k1 as bk1
+
+from .aperture import _hankel, _path, _rho_table
+from .constants import C0, EPS0
+from .greens import _csqrt_re_pos
+from .integrals import TRI7_BARY, TRI7_W, quad_points
+from .layered import LayeredGreens
+
+ENDS = {"p": (-1.0, -1.0), "l": (1.0, -1.0)}  # upward current at the bottom, top of the piece
+
+
+class SectionKernels:
+    """Kernels of the via pieces of one stack section (a Stackup without inner planes) at one frequency.
+
+    spans : [(zb, zt)] distinct pieces, on interfaces, measured from the section's bottom. Functions are numbered
+    2 * span + (0: p, 1: l). levels : metal level names of the section."""
+
+    def __init__(self, freq, sec, spans, rho_max):
+        self.k0 = k0 = 2 * np.pi * freq / C0
+        self.levels = list(sec.metals)
+        g = LayeredGreens.__new__(LayeredGreens)  # spectral part only
+        g.stack, g.levels, g.k0 = sec, self.levels, k0
+        g.zl = np.array([sec.level_z(n) for n in self.levels])
+        g.il = np.array([sec.metals[n] for n in self.levels], int)
+        g.epsc = np.array([d.eps_r * (1 - 1j * d.tand) for d in sec.layers])
+        g.kk, g.t = k0 * np.sqrt(g.epsc), np.array([d.t for d in sec.layers])
+        self.g, self.pec_top = g, sec.top == "pec"
+        self.z = np.r_[0.0, np.cumsum(g.t)]
+        self.spans = [tuple(s) for s in spans]
+        N, nf = len(g.t), 2 * len(self.spans)
+        self.nf, self.nl = nf, len(self.levels)
+        # current of each function per layer: a + b z' (z' from the layer's bottom)
+        self.a, self.b = np.zeros((nf, N)), np.zeros((nf, N))
+        self.d = np.zeros((nf, self.nl))  # ring charges at the levels
+        tol = 1e-9 * self.z[-1]
+        for q, (zb, zt) in enumerate(self.spans):
+            for f, fn in enumerate("pl"):
+                sb, st = ENDS[fn]
+                for k in range(N):
+                    if self.z[k] > zb - tol and self.z[k + 1] < zt + tol:
+                        self.b[2 * q + f, k] = (st - sb) / (zt - zb)
+                        self.a[2 * q + f, k] = sb + (self.z[k] - zb) * (st - sb) / (zt - zb)
+                for i, zi in enumerate(g.zl):
+                    if abs(zi - zt) < tol:
+                        self.d[2 * q + f, i] = -st
+                    if abs(zi - zb) < tol:
+                        self.d[2 * q + f, i] = sb
+        tmin = g.t.min()
+        kmax_r = max(np.abs(g.kk).max(), k0)
+        self.beta = 1.0 / tmin
+        K = np.array([22.0, 30.0, 42.0]) / tmin
+        M = np.stack([1 / (K ** 2 + self.beta ** 2) ** p for p in (1.0, 1.5, 2.0)], 1)
+        self.C = np.linalg.solve(M, self._spectral(K.astype(complex)).T)  # (3, nker)
+        rho = _rho_table(rho_max, tmin, 2 * np.pi / kmax_r)
+
+        def rem(kr):
+            q = kr ** 2 + self.beta ** 2
+            return self._spectral(kr) - (self.C[0][:, None] / q + self.C[1][:, None] / q ** 1.5
+                                         + self.C[2][:, None] / q ** 2)
+
+        self.spl = CubicSpline(rho, _hankel(rho, rem, _path(k0, kmax_r, tmin, rho_max), 0).T)
+
+    def _spectral(self, kr):
+        """(nf * nl + nf^2, K): D~ of every function at every level, then K^~."""
+        g, N, nf, nl = self.g, len(self.g.t), self.nf, self.nl
+        e, t, nk = g.epsc, g.t, kr.size
+        u = np.stack([_csqrt_re_pos(kr ** 2 - k ** 2) for k in g.kk])  # (N, K)
+        E = np.exp(-u * t[:, None])
+        y = e[:, None] / u
+        # unknowns per layer: A (up-going, from the bottom), B (from the top)
+        A = np.zeros((nk, 2 * N, 2 * N), complex)
+        R = np.zeros((nk, 2 * N, nf), complex)
+        wp = -(self.b[:, :, None] / (e[:, None] * u ** 2))  # particular: constant w, i = s / u^2
+        ib = self.a[:, :, None] / u ** 2
+        it = (self.a + self.b * t)[:, :, None] / u ** 2
+        A[:, 0, 0], A[:, 0, 1] = 1.0, E[0]
+        R[:, 0] = -wp[:, 0].T
+        for k in range(N - 1):
+            r = 2 * k + 1
+            A[:, r, 2 * k], A[:, r, 2 * k + 1], A[:, r, 2 * k + 2], A[:, r, 2 * k + 3] = E[k], 1.0, -1.0, -E[k + 1]
+            R[:, r] = (wp[:, k + 1] - wp[:, k]).T
+            s = u[k]  # scale of the current rows
+            A[:, r + 1, 2 * k], A[:, r + 1, 2 * k + 1] = s * y[k] * E[k], -s * y[k]
+            A[:, r + 1, 2 * k + 2], A[:, r + 1, 2 * k + 3] = -s * y[k + 1], s * y[k + 1] * E[k + 1]
+            R[:, r + 1] = (s * (ib[:, k + 1] - it[:, k])).T
+        r = 2 * N - 1
+        if self.pec_top:
+            A[:, r, 2 * N - 2], A[:, r, 2 * N - 1] = E[-1], 1.0
+            R[:, r] = -wp[:, -1].T
+        else:  # i = w / u0
+            u0 = np.sqrt(kr ** 2 - self.k0 ** 2)
+            A[:, r, 2 * N - 2], A[:, r, 2 * N - 1] = E[-1] * (u0 * y[-1] - 1), -(u0 * y[-1] + 1)
+            R[:, r] = (wp[:, -1] - u0 * it[:, -1]).T
+        X = np.linalg.solve(A, R).transpose(2, 1, 0)  # (nf, 2N, K)
+        Aw, Bw = X[:, 0::2], X[:, 1::2]
+        w = Aw * E + Bw + wp  # at the top of every layer
+        wl = w[:, g.il - 1] if nl else np.zeros((nf, 0, nk), complex)
+        # Int s_m e^{-u z'} and Int s_m e^{-u (t - z')}
+        J0 = (1 - E) / u
+        J1 = (1 - E * (1 + u * t[:, None])) / u ** 2
+        Fm = self.a[:, :, None] * J0 + self.b[:, :, None] * J1
+        Bm = (self.a + self.b * t)[:, :, None] * J0 - self.b[:, :, None] * J1
+        ss = np.einsum("mk,nk,k->mnk", self.a, self.a, t) + np.einsum("mk,nk,k->mnk", self.b, self.b, t ** 3 / 3)
+        ss += np.einsum("mk,nk,k->mnk", self.a, self.b, t ** 2 / 2) + np.einsum("mk,nk,k->mnk", self.b, self.a, t ** 2 / 2)
+        Kmn = -self.k0 ** 2 * np.einsum("mnk,kq->mnq", ss, 1 / u ** 2)
+        Kmn = Kmn - kr ** 2 * (np.einsum("mkq,nkq,kq->mnq", Fm, Aw, 1 / u) - np.einsum("mkq,nkq,kq->mnq", Bm, Bw, 1 / u))
+        if nl:
+            gV = g.spectral(kr)[1]  # (nl, nl, K)
+            D = -wl - np.einsum("na,iaq->niq", self.d, gV)
+            Kmn = Kmn - np.einsum("ma,nb,abq->mnq", self.d, self.d, gV)
+            dD = np.einsum("ma,naq->mnq", self.d, D)
+            Kmn = Kmn - dD - dD.transpose(1, 0, 2)
+        else:
+            D = wl
+        Kmn = 0.5 * (Kmn + Kmn.transpose(1, 0, 2))
+        return np.concatenate([D.reshape(nf * nl, nk), Kmn.reshape(nf * nf, nk)])
+
+    def _eval(self, rho, sel):
+        """Kernels number sel (array broadcast against rho) at rho > 0."""
+        b = self.beta
+        C = self.C[:, sel]
+        x = b * rho
+        S = np.empty(np.shape(rho), complex)
+        i = np.clip(np.searchsorted(self.spl.x, rho, side="right") - 1, 0, self.spl.x.size - 2)
+        h = rho - self.spl.x[i]
+        c = self.spl.c
+        S = ((c[0][i, sel] * h + c[1][i, sel]) * h + c[2][i, sel]) * h + c[3][i, sel]
+        far = x < 600
+        xx = np.where(far, x, 600.0)
+        return S + np.where(far, C[0] * bk0(xx) + C[1] * np.exp(-xx) / b + C[2] * rho * bk1(xx) / (2 * b), 0.0) / (2 * np.pi)
+
+    def D(self, f, level, rho):
+        return self._eval(np.asarray(rho, float), f * self.nl + level)
+
+    def K(self, m, n, rho):
+        return self._eval(np.asarray(rho, float), self.nf * self.nl + m * self.nf + n)
+
+
+class ViaWave:
+    """Via rows of Z with full-wave vertical currents for one solver (geometry part reused over frequency)."""
+
+    def __init__(self, solver):
+        self.st = st = solver.stack
+        m = self.mesh = solver.mesh
+        self.geom = geom = solver.geometry()
+        self.rho_max = solver.rho_max
+        nv = geom.nv
+        op = np.zeros(nv, bool) if geom.via_open is None else np.asarray(geom.via_open, bool)
+        self.on = ~op
+        self.lin = self.on.copy()  # segments with a linear function
+        for fr in getattr(m, "frills", []):
+            self.lin[[fr["seg_up"], fr["seg_low"]]] = False
+        self.xy = np.array([v.xy for v in geom.vias], float).reshape(-1, 2)
+        self.rad = np.array([0.5 * v.drill for v in geom.vias])
+        # pieces per section: (segment, span index, coefficient of the global l on the local p, l)
+        self.pieces = {}
+        tol = 1e-12
+        for s in range(len(st.bounds) - 1):
+            z0, z1 = float(st.z[st.bounds[s]]), float(st.z[st.bounds[s + 1]])
+            spans, rows = [], []
+            for k in np.nonzero(self.on)[0]:
+                a, b = geom.via_spans[k]
+                lo, hi = max(a, z0), min(b, z1)
+                if hi - lo <= tol:
+                    continue
+                key = (round(lo - z0, 12), round(hi - z0, 12))
+                if key not in spans:
+                    spans.append(key)
+                x0, x1 = (2 * (q - a) / (b - a) - 1 for q in (lo, hi))
+                rows.append((k, spans.index(key), 0.5 * (x0 + x1), 0.5 * (x1 - x0)))
+            if rows:
+                self.pieces[s] = (spans, rows)
+        self.qp = quad_points(m.verts, TRI7_BARY)
+        self.qw = TRI7_W[None, :] * m.area[:, None]
+        self.size = geom.size
+
+    def blocks(self, freq):
+        """ID (nt, 2 nv): Int over each triangle of the D kernels (pulse, then linear functions), KK (2 nv, 2 nv)."""
+        geom, m, st = self.geom, self.mesh, self.st
+        nv = geom.nv
+        ID = np.zeros((geom.nt, 2 * nv), complex)
+        KK = np.zeros((2 * nv, 2 * nv), complex)
+        d0 = np.linalg.norm(self.xy[:, None] - self.xy[None], axis=-1)
+        rr = np.maximum(d0, np.maximum(self.rad[:, None], self.rad[None, :]))
+        for s, (spans, rows) in self.pieces.items():
+            sec = SectionKernels(freq, st.section_stack(s), spans, self.rho_max)
+            seg = np.array([r[0] for r in rows])
+            fn = np.array([[2 * r[1], 2 * r[1] + 1] for r in rows])  # local p, l
+            co = np.array([[r[2], r[3]] for r in rows])
+            r = rr[np.ix_(seg, seg)]
+            Kl = [[sec.K(fn[:, None, a], fn[None, :, b], r) for b in range(2)] for a in range(2)]
+            KK[np.ix_(seg, seg)] += Kl[0][0]
+            T = Kl[0][0] * co[None, :, 0] + Kl[0][1] * co[None, :, 1]
+            KK[np.ix_(seg, nv + seg)] += T
+            KK[np.ix_(nv + seg, seg)] += T.T
+            KK[np.ix_(nv + seg, nv + seg)] += (co[:, None, 0] * (Kl[0][0] * co[None, :, 0] + Kl[0][1] * co[None, :, 1])
+                                               + co[:, None, 1] * (Kl[1][0] * co[None, :, 0] + Kl[1][1] * co[None, :, 1]))
+            for i, name in enumerate(sec.levels):
+                if name not in m.layer_names:
+                    continue
+                tri = np.nonzero(m.tri_layer == m.layer_names.index(name))[0]
+                if not tri.size:
+                    continue
+                for q, k in enumerate(seg):
+                    rc = np.hypot(*(m.centroid[tri] - self.xy[k]).T)
+                    near = rc < 4 * self.size[tri]
+                    v = np.empty((2, tri.size), complex)
+                    for sel, P, W in ((near, self.qp[tri[near]], self.qw[tri[near]]),
+                                      (~near, m.centroid[tri[~near]][:, None], m.area[tri[~near]][:, None])):
+                        rho = np.maximum(np.hypot(P[..., 0] - self.xy[k, 0], P[..., 1] - self.xy[k, 1]), self.rad[k])
+                        for a in range(2):
+                            v[a, sel] = (sec.D(int(fn[q, a]), i, rho) * W).sum(-1)
+                    ID[tri, k] += v[0]
+                    ID[tri, nv + k] += co[q, 0] * v[0] + co[q, 1] * v[1]
+        return ID, KK
+
+    def rows(self, greens, IVpad, zs=0.0):
+        """(Zvb, Zvv, U, S): via rows for the pulses and the Schur update Z -= U S^-1 U^T of the linear functions,
+        U (nb + nv, n_lin)."""
+        geom, nv = self.geom, self.geom.nv
+        omega = greens.omega
+        inv_jwe = 1 / (1j * omega * EPS0)
+        ID, KK = self.blocks(omega / (2 * np.pi))
+        # end charges on the pad triangles: p +1 at the top, -1 at the bottom; l +1 at both
+        DD = np.hstack([geom.Dvia, np.abs(geom.Dvia)])
+        Y = (geom.Cdiv.T @ IVpad.T).T
+        Zb = inv_jwe * (DD.T @ Y + (geom.Cdiv.T @ ID).T)  # (2 nv, nb)
+        P = DD.T @ ID[geom.pad_tris]
+        Zv = inv_jwe * (DD.T @ IVpad[:, geom.pad_tris] @ DD + P + P.T + KK)
+        lengths = np.array([z1 - z0 for z0, z1 in geom.via_spans])
+        if zs:
+            r = zs * lengths / (np.pi * np.array([v.drill for v in geom.vias]))
+            Zv += np.diag(np.r_[r, r / 3])
+        L = nv + np.nonzero(self.lin)[0]
+        U = np.vstack([Zb[L].T, Zv[:nv][:, L]])
+        return Zb[:nv], Zv[:nv, :nv], U, Zv[np.ix_(L, L)]
+
+    def quasi_static(self, greens, IVpad, zs=0.0):
+        """What the segments through a plane opening keep from the quasi-static model (nv x nv): their partial
+        inductance and the Im gV(0) correction among themselves."""
+        from .solver import _radiation_constant, via_impedance
+
+        geom, o = self.geom, np.nonzero(~self.on)[0]
+        Z = np.zeros((geom.nv, geom.nv), complex)
+        if not o.size:
+            return Z
+        vs = greens.via_sections()
+        Z[np.ix_(o, o)] = via_impedance([geom.vias[k] for k in o], [geom.via_spans[k] for k in o], greens.omega, vs,
+                                        np.ones(o.size, bool))
+        for k in o:
+            for q in o:
+                acc = sum(sa * sb * _radiation_constant(greens, la, lb)
+                          for la, sa in geom.via_ends[k] for lb, sb in geom.via_ends[q])
+                Z[k, q] -= acc / (greens.omega * EPS0)
+        return Z
