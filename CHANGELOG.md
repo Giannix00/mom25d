@@ -9,6 +9,8 @@
   for conductors wider than about `cell`. Test: `test_cells_across`.
 - `mom25d.skeleton` no longer needs the package `triangle`: it has its own constrained Delaunay triangulation
   (`skeleton/delaunay.py`). The extra `chip` is numba and shapely.
+- The version is 0.2.0+skeleton.1. As long as it was 0.2.0, pip kept an installed 0.2.0 of erdarnel/mom25d, which has no
+  `mom25d.skeleton`.
 - **New: `mom25d.skeleton`** — fast direct solver for chip passives. `Structure` describes a chip (dielectrics with
   conductivity, metals of finite thickness as several sheets, via fields, ports between two metals or across a gap
   within one) and meshes it with quadrilaterals; `SkeletonSolver` solves it by recursive skeletonization with a
