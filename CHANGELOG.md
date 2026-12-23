@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **New (opt-in): FFT solver for large sparse layouts** (`pfft.py`, `Solver(method="pfft")`, decision 43). Far couplings on a regular
+  grid by FFT, near ones exact. Generated board (N 28 100, 8 ports) at 3 / 10 / 30 GHz: 114 / 89 / 178 s and 6.8 GB, the H-matrix
+  838 / 382 / 833 s and 17.9 GB; S equal to 7e-5. Needs numba; no thick metal, no box. `"auto"` still picks dense or H-matrix.
+- **H-matrix solver: new preconditioner** (decision 43), hundreds of GMRES iterations at low frequency become about ten. Two GCPW lines
+  (N 7613) at 3 GHz: 179 -> 7-9; at 30 GHz 12 -> 22. The operator is unchanged.
+- **Fix: via-to-trace coupling integrated in both directions** (decision 44), dense and H-matrix. A via loop kept a small false charge,
+  amplified at low frequency. **Results of models with vias change slightly**: |dS| 3e-4 at 9 GHz, 1.4e-3 at 1 GHz, 1.5e-2 at 0.1 GHz
+  on a two-level via transition.
+
 - **Fix: ports on a line below its reference plane** (decision 42), e.g. on the bottom side of a board. The line voltage went
   to the plane below even when the line runs against the one above: Z0 fell from 52 to 38 ohm over 5-30 GHz and S21 of a plain
   line was up to 1.2 dB off. **Results change for ports on lines nearer the plane above them.**

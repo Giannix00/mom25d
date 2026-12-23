@@ -83,7 +83,7 @@ def _lagrange(t, S):
 class PFFTOperator(HOperator):
     """HOperator with the far couplings on a grid of `pitch` (m; default PITCH x the longest triangle edge)."""
 
-    ORDER = 4   # nodes per axis and source
+    ORDER = 6   # nodes per axis and source (4: |dS| 4e-4 at 1 GHz, 4e-2 at 0.1 GHz; 6: 3e-5, 3e-3: as good as the H-matrix)
     NEAR = 7.0  # pairs closer than this many grid cells are integrated exactly
     PITCH = 0.4
     split_charge = True

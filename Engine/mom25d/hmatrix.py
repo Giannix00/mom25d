@@ -287,6 +287,7 @@ class HOperator:
         if self.nv:
             alltri = np.arange(g.nt)
             self.pad_chunks = self._chunks(g.pad_tris, alltri, near_factor, far_factor, block)
+            self.src_chunks = self._chunks(alltri, g.pad_tris, near_factor, far_factor, block)
 
     def _kept(self, i, j, sizes):
         d = np.linalg.norm(self.bpos[i] - self.bpos[j], axis=1)
@@ -531,6 +532,16 @@ class HOperator:
                 else:
                     _, IV = self._chunk(greens, lt, pb, r, groups, wo, Xw, alltri, need_A=False)
                 IVpad[g.pad_pos[pb]] = IV
+            if self.pad_chunks:  # averaged with the pads as sources, like the near field (decision 44)
+                IVsrc = np.zeros_like(IVpad)
+                for lt, pb, r, groups, wo, Xw in self.src_chunks:
+                    if _fast.ENABLED:
+                        _, IV = _fast.chunk_vals(greens, lt, pb, r, groups, wo, g.V, cA, cV, g.pad_tris, omega, jwmu,
+                                                 inv_jwe)
+                    else:
+                        _, IV = self._chunk(greens, lt, pb, r, groups, wo, Xw, g.pad_tris, need_A=False)
+                    IVsrc[:, pb] = IV.T
+                IVpad = 0.5 * (IVpad + IVsrc)
             Zvb, Zvv = _via_blocks(g, greens, IVpad, zs if zs_via is None else zs_via)
             IVvv = np.asarray(g.Dvia.T @ IVpad[:, g.pad_tris] @ g.Dvia)
             self.Zxb[:self.nv] = Zvb
