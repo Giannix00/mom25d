@@ -37,6 +37,16 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 | Cutting ground by **boxes** at port planes | Unstitched fingers or a section's own ground removed at bends | Nearest-RF ownership (Voronoi) of the ground |
 | Part bodies (packages, lids, resistor bodies) are **not modelled** | Coupling across a part (e.g. amplifier output -> input) without the package's shielding | Treat such coupling as indicative; cross-check with a 3-D solver |
 
+## Shielding box (`Layout.add_box`)
+
+| Limitation | Symptom | Do instead / check |
+|---|---|---|
+| Rectangular, and the walls run through **every** layer | A cover standing on L1 is not this: below L1 the real board goes on | Use it where the ground under the cover walls is stitched densely; other shapes need a 3-D solver |
+| Box-wall ports include the gap's shunt capacitance, which grows slowly as the mesh is refined | A matched line looks 10 % too long electrically | De-embed with two line lengths, or use feed ports inside the box |
+| **Vias in a box**: published filter with vias (arXiv:2605.18492 Fig. 9 / 10) not reproduced | Upper resonance 2.575 vs 2.566 GHz, lower 2.15 vs 2.11 GHz; S21 at 1 GHz -35 dB vs -57 dB in the paper | The same two paths drawn as plain wall-to-wall strips without vias give -36 dB, so the via model is consistent with that; its position and size are not given in the paper. Cross-check a via model in a box with a 3-D solver before relying on it |
+| Side walls, cover and floor losses: only the floor's (`ground_loss`) | Q of box modes too high | — |
+| Dense solver, no FreqInterp, no antipads / plane openings / thick metal | NotImplementedError | — |
+
 ## Planes and openings
 
 | Limitation | Symptom | Do instead / check |
@@ -93,6 +103,6 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 
 ## Not modelled at all
 
-Board edges and enclosures; part bodies; soldermask conformity on thick copper (a cover layer only); copper
+Board edges; enclosures other than a rectangular box; part bodies; soldermask conformity on thick copper (a cover layer only); copper
 roughness; differential / multimode ports; magnetic materials; nonlinear or active devices (only as S-parameter
 blocks); thermal effects.

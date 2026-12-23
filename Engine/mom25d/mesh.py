@@ -326,6 +326,7 @@ class Layout:
     thick: dict = field(default_factory=dict)  # thick-metal layers: {layer: twin level}
     internal_ports: list = field(default_factory=list)  # gap / via ports: dict(kind, name, z_ref, ...)
     apertures: list = field(default_factory=list)  # (lower plane, upper plane, geometry [m], max_cell, edge_cell)
+    box: tuple = None  # shielding box (x0, y0, x1, y1) [m], see add_box
 
     def _touch(self):
         self._unions = {}
@@ -429,6 +430,28 @@ class Layout:
             raise ValueError(f"name {name!r} already used")
         self.internal_ports.append(dict(kind="via", name=name, via=int(k), z_ref=float(z_ref)))
         return k
+
+    def add_box(self, x0, y0, x1, y1):
+        """Shielding box: PEC side walls (x0, y0, x1, y1) [m] through every layer of the stack-up (box.py); the
+        bottom is the ground plane, the top is the Stackup's `top` ("pec": a closed box with its cavity
+        resonances; "air": an open waveguide above). All copper must lie inside. Copper that reaches a wall is
+        connected to it. Dense solver only; no antipads, plane openings or thick metal."""
+        self.box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        self._touch()
+        return self
+
+    def add_box_port(self, name, at, width, layer="top", z_ref=50.0):
+        """Internal port between a box wall and the copper that reaches it: a delta gap along the copper's edge on
+        the wall, centred at `at` (x, y) [m] and `width` wide. Voltage copper -> wall, port current flowing into
+        the wall. Not de-embedded: S refers to the wall and contains the gap's own (small) capacitance."""
+        if self.box is None:
+            raise ValueError("add_box_port needs a box (Layout.add_box)")
+        names = [q.name for q in self.lumped] + [q.name for q in self.ports] + [q["name"] for q in self.internal_ports]
+        if name in names:
+            raise ValueError(f"name {name!r} already used")
+        self.internal_ports.append(dict(kind="box", name=name, at=(float(at[0]), float(at[1])), width=float(width),
+                                        layer=layer, z_ref=float(z_ref)))
+        return self
 
     def add_component(self, model, gaps):
         """Multi-port component (e.g. lumped.Touchstone or a .sNp path) across
@@ -709,8 +732,8 @@ class Mesh:
     layers; `tri_layer` indexes `layer_names`."""
 
     def __init__(self, nodes, tris, layout=None, xg=None, yg=None, tri_layer=None,
-                 layer_names=("top",), port_cuts=None):
-        self.nodes = np.asarray(nodes, float)
+                 layer_names=("top",), port_cuts=None, box_snap=0.0):
+        self.nodes = np.array(nodes, float)
         self.tris = np.asarray(tris, int)
         self.layout = layout
         self.xg, self.yg = xg, yg
@@ -718,6 +741,9 @@ class Mesh:
         self.layer_names = list(layer_names)
         self.tri_layer = (np.zeros(len(self.tris), int) if tri_layer is None
                           else np.asarray(tri_layer, int))
+        self.box = getattr(layout, "box", None)
+        if self.box is not None:
+            self._snap_to_box(box_snap)
         self._thicken(dict(getattr(layout, "thick", {}) or {}))
         self._geometry()
         self._rwg()
@@ -793,7 +819,7 @@ class Mesh:
         s_edge = min(max_cell, max_aspect * e) if e else max_cell
         raw = dict(nodes=np.array(nodes, float), tris=np.array(tris, int), tri_layer=np.array(tl, int),
                    names=list(names), cuts=dict(cuts), snap=0.05 * min(e or max_cell, s_edge))
-        m = cls(nodes, tris, layout, None, None, tl, names, cuts)
+        m = cls(nodes, tris, layout, None, None, tl, names, cuts, box_snap=2 * raw["snap"])
         m._raw = raw  # pre-thickening triangulation, for morph.morph_mesh (Layout.mesh(like=...))
         return m
 
@@ -835,6 +861,17 @@ class Mesh:
             self.tri_layer = np.r_[self.tri_layer, np.full(T.size, lj)]
             self.twin_layer[li] = lj
         self.twin_layer = self.twin_layer[:len(self.layer_names)]
+
+    def _snap_to_box(self, snap):
+        """Nodes within `snap` of a box wall go exactly onto it; copper outside the box is an error."""
+        x0, y0, x1, y1 = self.box
+        tol = max(snap, 1e-6 * min(x1 - x0, y1 - y0))
+        for ax, walls in ((0, (x0, x1)), (1, (y0, y1))):
+            for w in walls:
+                on = np.abs(self.nodes[:, ax] - w) <= tol
+                self.nodes[on, ax] = w
+            if self.nodes[:, ax].min() < walls[0] or self.nodes[:, ax].max() > walls[1]:
+                raise ValueError("copper (or a via pad / feed) reaches outside the shielding box")
 
     def _geometry(self):
         v = self.nodes[self.tris]  # (Nt,3,2)
@@ -880,13 +917,31 @@ class Mesh:
             self.edge_nodes = np.vstack([self.edge_nodes, pairs[bd]])
             self.tp, self.vp = np.r_[self.tp, tri_id[bd]], np.r_[self.vp, loc_id[bd]]
             self.tm, self.vm = np.r_[self.tm, self.twin_tri[tri_id[bd]]], np.r_[self.vm, loc_id[bd]]
+        # shielding box: copper edges on a side wall carry a half RWG, current into the wall (its image completes it)
+        nx = 0
+        if self.box is not None:
+            single = np.ones(ks.size, bool)
+            single[1:] &= ~same
+            single[:-1] &= ~same
+            bd = order[single]
+            P = self.nodes[pairs[bd]]  # (n, 2, 2)
+            on = np.zeros(bd.size, bool)
+            for ax, w in ((0, self.box[0]), (1, self.box[1]), (0, self.box[2]), (1, self.box[3])):
+                on |= np.all(P[:, :, ax] == w, axis=1)
+            bd = bd[on]
+            nx = bd.size
+            self.edge_nodes = np.vstack([self.edge_nodes, pairs[bd]])
+            self.tp, self.vp = np.r_[self.tp, tri_id[bd]], np.r_[self.vp, loc_id[bd]]
+            self.tm, self.vm = np.r_[self.tm, tri_id[bd]], np.r_[self.vm, loc_id[bd]]
         d = self.nodes[self.edge_nodes[:, 1]] - self.nodes[self.edge_nodes[:, 0]]
         self.edge_len = np.hypot(d[:, 0], d[:, 1])
         self.edge_mid = 0.5 * (self.nodes[self.edge_nodes[:, 0]] + self.nodes[self.edge_nodes[:, 1]])
         self.n_basis = len(self.tp)
         self.wall = np.zeros(self.n_basis, bool)  # side-wall bases (thick metal)
-        self.wall[self.n_basis - nw:] = True
+        self.wall[self.n_basis - nw - nx:self.n_basis - nx] = True
         self.n_walls = nw
+        self.on_box = np.zeros(self.n_basis, bool)  # half RWGs on the shielding box's walls (T- = T+)
+        self.on_box[self.n_basis - nx:] = True
 
         # per-triangle view: basis index / sign of the edge opposite vertex i
         self.tri_basis = -np.ones((nt, 3), int)
@@ -894,8 +949,9 @@ class Mesh:
         idx = np.arange(self.n_basis)
         self.tri_basis[self.tp, self.vp] = idx
         self.tri_sign[self.tp, self.vp] = 1.0
-        self.tri_basis[self.tm, self.vm] = idx
-        self.tri_sign[self.tm, self.vm] = -1.0
+        two = ~self.on_box
+        self.tri_basis[self.tm[two], self.vm[two]] = idx[two]
+        self.tri_sign[self.tm[two], self.vm[two]] = -1.0
 
     def _vias(self, vias):
         """Find, for every via, the triangles inside its hole on every layer
@@ -1050,7 +1106,7 @@ class Mesh:
         on &= np.abs(tm) < port.width / 2
         li = self.layer_names.index(port.layer)
         on &= (self.edge_layer == li) | (self.edge_layer == self.twin_layer[li])  # thick: both sheets
-        on &= ~self.wall
+        on &= ~(self.wall | self.on_box)
         idx = np.nonzero(on)[0]
         sign = np.sign(self.flow_direction()[idx] @ -port.u)  # positive: inward
         return idx, sign
@@ -1067,6 +1123,20 @@ class Mesh:
         for k, ip in enumerate(ips):
             if ip["kind"] == "gap":
                 out[:, k] = Lm[:, names.index(ip["name"])]
+            elif ip["kind"] == "box":
+                li = self.layer_names.index(ip["layer"])
+                d = np.abs(self.edge_mid - np.array(ip["at"])).max(1)
+                x, y = ip["at"]
+                walls = [ax for ax, c, w in ((0, x, self.box[0]), (0, x, self.box[2]), (1, y, self.box[1]),
+                                             (1, y, self.box[3])) if abs(c - w) < 1e-3 * ip["width"]]
+                if not walls:
+                    raise ValueError(f"box port {ip['name']}: its position is not on a box wall")
+                on = self.on_box & (self.edge_layer == li) & (d < ip["width"] / 2)
+                on &= np.abs(self.edge_mid[:, walls[0]] - ip["at"][walls[0]]) < 1e-3 * ip["width"]
+                if not on.any():
+                    raise ValueError(f"box port {ip['name']}: no copper of layer {ip['layer']!r} reaches the wall there")
+                on = np.nonzero(on)[0]
+                out[on, k] = self.edge_len[on]
             else:
                 seg = [i for i, g in enumerate(self.via_segments) if g["via"] == ip["via"] and g["bottom"] == "gnd"]
                 if len(seg) != 1:

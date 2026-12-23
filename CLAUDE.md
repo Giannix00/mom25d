@@ -102,6 +102,7 @@ Bare module names are in `Engine/mom25d/`.
 | `analytic.py` | Hammerstad-Jensen / Kirschning-Jansen / open-end formulas (reference + initial β guess) |
 | `dxf.py` | DXF import (ezdxf): closed polylines with bulges + circles per layer in metres, keyhole-slit cleanup, `outline` (closes seams between touching outline pieces), `split_by_vias` (signal vs stitched ground copper), `header_units` (report only) |
 | `Engine/tests/test_dxf.py` | synthetic DXF (header cm, data mm): bulge arc area, keyhole -> interior ring, signal/ground split, outline seam (~3 s) |
+| `box.py` | shielding box: `BoxTable` (smooth part of the periodic kernel), `BoxedGreens` (wraps the open kernels; via TEM and image terms, line voltage), `add_box_terms` (fill, with `_fast.box_vals`) |
 | `leakage.py` + `templates/leakage.html` | parallel-plate cavity leakage: `cavity_leakage` (per closed section: TEM power per via P_a = 1/2 Re(I_a* Z_TEM I), total, angular pattern, cavity voltage map), `leakage_case` / `leakage_view` (self-contained dark page: map + per-via table + polar + power budget). Lossless transition without stitching: cavity 93-97 % of 1-|S|^2 (rest = top radiation); resolution ~0.1 % P_inc per via (J0(ka) self term). Model: `Models/plane_transition/analysis/leakage_map.py` |
 | `rfpcb/` (+ `Engine/docs/rfpcb.md`, `tests/test_rfpcb.py`) | board workflow on top of the solver: `board.json` config, DXF reader (painting rule, PORTS / GAP_PORTS lines, outlines, drill spans), stack-up, line sections cut at the port lines with nearest-RF ground ownership, merged groups and a complete model, gap / pad / shared-pad / GCPW-feed ports, optional inner plane with DXF voids, quasi-static circuit cascade, N-port de-embedding + part insertion, H-matrix complete model (saves port waves), viewers, simulation-manager submission; CLI `python -m mom25d.rfpcb board.json check|circuit|sections|complete|submit` |
 | `fields.py` | derived fields on display grids: `plane_currents` (image + via-driven + parallel-plate plane currents), `efield` (E on any height), `current_at_quad`, `Grid` |
@@ -793,6 +794,17 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     slope 0.3); a line section 5 317 -> 3 826. Opt-in (size=None: unchanged). Accuracy: the line section's 2-port S
     (25-33 GHz) differs from the uniform 0.2 mm mesh by max |dS| 0.003 (fine 0.15 / max 0.8) and 0.003 (0.2 / 1.2).
     `add_aperture(size=)` grades plane openings the same way.
+
+39. **Shielding box** (2026-12-23, `box.py`, `Layout.add_box` / `add_box_port`). Idea from arXiv:2605.18492; our
+    spectral gA~, gV~ equal its S-matrix coefficients Z^xx, Z^yy, Z^xy to 2e-15, so only the lateral part is new. A
+    mirrored basis function enters with minus sign per reflection, for current and charge alike. D = F - g is computed
+    with the filter W(k) = e^{-u} sum u^n / n! (6 terms) applied to both the mode sum and the Sommerfeld integral: no
+    slowly converging sums. Traps:
+    - The filtered kernel varies on 1 / (2 E sqrt 6) near rho = 0: a table step of h / 2 left 9e-5; it has its own step.
+    - Reference image sums must stay inside the open table's rho_max (cubic extrapolation looked like an error in D_W).
+    - Copper edges on a wall carry half RWGs (`Mesh.on_box`, T- = T+, sign +1 = current into the wall).
+    - No Im gV(0) correction for via pairs in a box (decision 15): mode sums already give a purely reactive Z.
+    - Box-wall ports: shunt gap capacitance, so check lines with two lengths.
 
 ## Validation baseline (keep these numbers when changing things)
 

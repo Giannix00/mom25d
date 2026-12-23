@@ -257,6 +257,26 @@ sol.via_currents(res.currents[fi])   # current down each via (per excitation)
     within 0.5–3° over 10 mm at 1–15 GHz, |S21| within 1e-3; line Z0
     47.8 Ω, εeff 2.74 (plain microstrip: 50 Ω, 2.78).
 
+## Shielding box
+
+```python
+st = Stackup([Dielectric(7*mm, 1.0), Dielectric(0.51*mm, 2.33), Dielectric(7*mm, 1.0)], {"C2": 1, "C1": 2}, top="pec")
+lay.add_box(0, 0, 30*mm, 25*mm)                          # PEC side walls through every layer
+lay.add_box_port("1", (0, 21*mm), 1.5*mm, layer="C2")    # delta gap between a wall and the copper that reaches it
+```
+
+- The floor is the ground plane, the top is the stack's `top` ("pec": closed box; "air": open waveguide above).
+  Copper that reaches a wall is connected to it. Feed ports and internal ports also work inside a box.
+- `box.py`: four signed terms (source and mirror images) of a doubly periodic kernel F = g + D. g is the open kernel
+  with its closed-form singularity; D is a smooth 2-D table from a spectrally filtered mode sum (at 29 GHz, 12 x 9 mm:
+  0.6 s per level pair). Box resonances are in the solution.
+- Box-wall ports are not de-embedded: the gap has a mesh-dependent shunt capacitance (0.1 pF for a 2 mm strip in a
+  2 mm high air box). Two line lengths remove it.
+- Dense solver only, every frequency filled (no FreqInterp); no antipads, plane openings or thick metal; needs numba.
+- Validation (`Engine/tests/test_box.py`, `Models/boxed_filter`): table vs image sums < 4e-7 of the near field; TEM line
+  across a closed box: beta 4e-5, Z0 65.57 vs 65.30 ohm (2-D finite differences); cavity modes 15.7-24.1 GHz within
+  5e-5; two-level filter of arXiv:2605.18492 Fig. 7, 1-4 GHz: S21 0.14 dB rms, 0.39 dB max from the published plot.
+
 ## Lumped components
 
 ```python

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **New: shielding box** (`box.py`, `Layout.add_box`, `Layout.add_box_port`, opt-in, decision 39): PEC side walls
+  through the whole stack, copper connected to a wall where it reaches it, delta-gap ports at the walls. Dense solver
+  only. The 3-D model page draws the box. Tests `test_box.py`; model `Models/boxed_filter`.
+
 - **New: `mom25d.sparcheck`** — checks of S-parameter data before a cascade or EM model: passivity, reciprocity,
   amplifier stability, sampling, bulk delay, per-term causality test, vector-fitted rational model (scikit-rf,
   optional extra `vf`) with model passivity, `--enforce` and `--spice`; JSON, Markdown and a dark-mode page.
