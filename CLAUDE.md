@@ -104,6 +104,7 @@ Bare module names are in `Engine/mom25d/`.
 | `Engine/tests/test_dxf.py` | synthetic DXF (header cm, data mm): bulge arc area, keyhole -> interior ring, signal/ground split, outline seam (~3 s) |
 | `box.py` | shielding box: `BoxTable` (smooth part of the periodic kernel), `BoxedGreens` (wraps the open kernels; via TEM and image terms, line voltage), `add_box_terms` (fill, with `_fast.box_vals`) |
 | `leakage.py` + `templates/leakage.html` | parallel-plate cavity leakage: `cavity_leakage` (per closed section: TEM power per via P_a = 1/2 Re(I_a* Z_TEM I), total, angular pattern, cavity voltage map), `leakage_case` / `leakage_view` (self-contained dark page: map + per-via table + polar + power budget). Lossless transition without stitching: cavity 93-97 % of 1-|S|^2 (rest = top radiation); resolution ~0.1 % P_inc per via (J0(ka) self term). Model: `Models/plane_transition/analysis/leakage_map.py` |
+| `pfft.py` | `PFFTOperator`: far couplings by FFT, charges per triangle (`Solver(method="pfft")`, decision 43); tests `Engine/tests/test_pfft.py` |
 | `rfpcb/` (+ `Engine/docs/rfpcb.md`, `tests/test_rfpcb.py`) | board workflow on top of the solver: `board.json` config, DXF reader (painting rule, PORTS / GAP_PORTS lines, outlines, drill spans), stack-up, line sections cut at the port lines with nearest-RF ground ownership, merged groups and a complete model, gap / pad / shared-pad / GCPW-feed ports, optional inner plane with DXF voids, quasi-static circuit cascade, N-port de-embedding + part insertion, H-matrix complete model (saves port waves), viewers, simulation-manager submission; CLI `python -m mom25d.rfpcb board.json check|circuit|sections|complete|submit` |
 | `fields.py` | derived fields on display grids: `plane_currents` (image + via-driven + parallel-plate plane currents), `efield` (E on any height), `current_at_quad`, `Grid` |
 | `view3d.py` + `templates/` | generic Plotly HTML viewers for any solved model: `model_view`, `current_view`, `field_view` (cut planes), `sparams_view` (N-port S pages from .sNp / arrays), `wave_cases` |
@@ -839,6 +840,28 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     groups. Same line on top and bottom: Z0 53.8 / 53.6 ohm, |S21| within 0.1 dB. Unchanged for lines nearer the plane
     below, midway between planes, or in a shielding box.
     - Open (LIMITATIONS): with this port the caged via of decision 41 has S11 -17 dB at 30 GHz, openEMS -8.4 to -7.5 dB, Palace -8.9 to -8.5 dB.
+
+43. **FFT operator and charge-consistent preconditioner** (2026-12-23, `pfft.py`, `HOperator.PREC_CHARGE`).
+    - Profile first (N 7613, 3 GHz): the FFT-type matvec was 2 % of the time, 179 GMRES iterations with an LU solve each the rest.
+      Cause: the preconditioner kept matrix *entries* by distance. A loop current has no charge, but only as a sum over
+      RWG pairs; dropping some of them leaves a false charge term ~ 1/omega. Now the charge part is truncated by
+      *triangle pairs*, div^T K div (K from the near fill, no extra integrals): 5-9 iterations at 0.3-10 GHz.
+    - Same trap in the operator: with (exact - grid) stored per RWG pair the FFT needed 479 iterations at 0.3 GHz and had
+      |dS| 4e-2. So Z = j w mu A + div^T K div / (j w eps0) with K kept as a triangle operator (sparse + grid); vias act through
+      their pad charges in div and need no dense rows.
+    - Grid: Lagrange interpolation at the 3-point-rule points, ORDER^2 nodes, pitch 0.4 x longest triangle edge, exact within 7
+      cells. The error shows up in the port fit (line voltage from exact kernels against potentials from the grid), ~ 1/f^2:
+      two-level via model, 0.1 / 0.3 / 1 GHz: ORDER 4 4.2e-2 / 4.1e-3 / 3.7e-4, ORDER 6 3.0e-3 / 3.2e-4 / 2.8e-5, H-matrix 5.1e-3 /
+      5.9e-4 / 6.3e-5. Hence ORDER = 6.
+    - Sparse LU in symmetric mode (MMD_AT_PLUS_A, no pivoting) has 3x less fill than COLAMD and is ~5x faster; checked with one
+      solve, else pivoted.
+    - Generated board (four GCPW lines, 483 vias, N 28 100, 8 ports; CPU shared with other runs), both with the new preconditioner
+      and equal iterations: FFT 114 / 89 / 178 s, 6.8 GB; H-matrix 838 / 382 / 833 s, 17.9 GB at 3 / 10 / 30 GHz; |dS| <= 7.1e-5.
+      The old preconditioner had not finished 3 GHz after 44 min.
+44. **Via coupling averaged over both directions** (2026-12-23). The RWG block is 0.5 (Z + Z^T), i.e. outer / inner quadrature
+    averaged; the via rows used the pad as test only. The two differ by ~0.3 % at neighbouring triangles, so a loop through a
+    via kept a false charge / omega. Found because FFT (consistent by construction) and dense differed. Averaged: |dS| FFT - dense at
+    9 GHz 2.9e-4 -> 1.5e-6.
 
 ## Validation baseline (keep these numbers when changing things)
 

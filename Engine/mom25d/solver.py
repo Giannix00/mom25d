@@ -403,6 +403,8 @@ class AssemblyGeometry:
         ok = (ii >= 0) & (jj >= 0)
         self.gram = (ii[ok], jj[ok], (cA[:, :, None] * cA[:, None, :] * G)[ok])
 
+        ok = b >= 0  # charge of the RWG bases on the triangles
+        self.Cdiv = sp.csr_matrix((self.cV[ok], (np.nonzero(ok)[0], b[ok])), shape=(nt, nb))
         # via segments: each drains its upper triangles (+1/A divergence) and
         # feeds its lower ones (-1/A); Dvia[pad row, k]
         segs = getattr(mesh, "via_segments", [])
@@ -435,8 +437,6 @@ class AssemblyGeometry:
                 self.via_spans = [(via_z[g["bottom"]], via_z[g["top"]]) for g in segs]
             # segments that pass a plane inside one of its apertures (decision 36)
             self.via_open = mesh.via_open_crossings() if hasattr(mesh, "via_open_crossings") else None
-            ok = b >= 0
-            self.Cdiv = sp.csr_matrix((self.cV[ok], (np.nonzero(ok)[0], b[ok])), shape=(nt, nb))
 
 
 def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, geom=None, zs_via=None, wave=None):
@@ -482,6 +482,7 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
     Zb = Z[:nb, :nb]  # RWG block (view)
     if nv:
         IVpad = np.zeros((geom.pad_tris.size, nt), complex)
+        IVsrc = np.zeros_like(IVpad)  # the same integrals with the pad as the source
 
     from .box import BoxedGreens, add_box_terms
 
@@ -501,6 +502,7 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
                 pos = geom.pad_pos[pb]
                 sel = pos >= 0
                 IVpad[pos[sel]] = IV[sel]
+                IVsrc[:, pb] = IV[:, geom.pad_tris].T
             continue
         K0A = np.zeros((nt, npb * K), complex)
         K1A = np.zeros((nt, npb * K, 2), complex)
@@ -519,6 +521,7 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
             pos = geom.pad_pos[pb]
             sel = pos >= 0
             IVpad[pos[sel]] = IV[sel]
+            IVsrc[:, pb] = IV[:, geom.pad_tris].T
 
         vals = (jwmu * cA[pb][:, None, :, None] * cA[None, :, None, :] * IA
                 + inv_jwe * cV[pb][:, None, :, None] * cV[None, :, None, :] * IV[:, :, None, None])
@@ -539,6 +542,9 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
             Z[W["idx"], W["idx"]] += (zs[W["idx"]] if np.ndim(zs) else zs) * W["hl"]
     if nv:
         zv = zs if zs_via is None else zs_via
+        # Averaged like the RWG block below: with the pad as test only, a loop through a via kept a small false charge,
+        # amplified by 1 / omega (|dS| 1.4e-3 at 1 GHz, 1.5e-2 at 0.1 GHz; decision 44)
+        IVpad = 0.5 * (IVpad + IVsrc)
         if wave is None:
             Z[nb:, :nb], Z[nb:, nb:] = _via_blocks(geom, greens, IVpad, zv)
         else:

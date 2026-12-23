@@ -83,7 +83,10 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 
 - Dense solve memory ~48 N² bytes (three complex N x N matrices): ~22 k unknowns in 30 GB.
 - H-matrix: memory, not speed, is the gain near N ~ 1e4; measured N = 30 554 (16 ports): 19 GB peak, ~49 min per
-  frequency, the per-port GMRES solves dominate. GMRES needs more iterations at low frequency.
+  frequency, the per-port GMRES solves dominate (before the new preconditioner of D43, which needs ~10 iterations at low frequency).
+- FFT solver (`method="pfft"`, D43): opt-in, needs numba; no thick metal, shielding box or `vias="full"`. |dS| up to 3e-3 at 0.1 GHz (H-matrix
+  5e-3), <= 1e-4 from 1 GHz. One grid pitch for the whole board (0.4 x the longest triangle edge): not tried on strongly graded meshes. About 45
+  iterations per port at 30 GHz on a 30 x 37 mm board; ports are solved one after the other. Tested to N 28 100; plane apertures on one small model only (|dS| 1e-7).
 - `Solver(method="auto")` may pick the H-matrix; `memory_estimate()` then returns None (use `method="dense"` to get it).
 - `FreqInterp` stores dense matrices and is off for H-matrix and aperture models.
 - Dense solves above N ~ 32.8 k (2 N² >= 2^31): scipy's standard wheels have an LP64 LAPACK (32-bit indices), whose

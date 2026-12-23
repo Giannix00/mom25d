@@ -36,7 +36,18 @@ def test_s_matches_dense(case):
     f = np.array([1e9, 9e9, 30e9])
     a = Solver(m, st, verbose=False, method="dense").sweep(f, interp=None).S
     b = Solver(m, st, verbose=False, method="pfft").sweep(f).S
-    assert np.abs(a - b).max() < 1e-3
+    assert np.abs(a - b).max() < 3e-4
+
+
+def test_without_vias():
+    """No via unknowns: a plain line, S of the H-matrix and FFT solvers against dense."""
+    lay = Layout()
+    lay.add_rect(-3 * mm, -W / 2, 3 * mm, W / 2)
+    lay.add_port("1", (-3 * mm, 0), "-x", W, 6 * mm)
+    lay.add_port("2", (3 * mm, 0), "+x", W, 6 * mm)
+    m = lay.mesh(0.4 * mm, 0.08 * mm, kind="tri")
+    a, b, c = (Solver(m, SUB, verbose=False, method=k).sweep([5e9], interp=None).S for k in ("dense", "hmatrix", "pfft"))
+    assert np.abs(a - b).max() < 1e-4 and np.abs(a - c).max() < 1e-4
 
 
 def test_antipad_and_planes():
