@@ -831,6 +831,15 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       two-port version comes from ports on lines below their reference plane (a plain line there shows it), not the via.
     Neither alone is right: use both. The openEMS bracket is the PEC edge on a mesh line / a third of a cell inside.
 
+42. **Line voltage to the plane the line returns in** (2026-12-23, `Stackup.return_above`, `flipped_section`). Port voltages
+    went to the plane *below* the level always. For a line under a close plane (bottom side of a board, far dummy ground below)
+    that voltage is dominated by the parallel-plate field of the gap below: Z0 52 -> 38 ohm, |S21| up to +1.2 dB on a plain
+    line. Now the side with the larger static capacitance per area is taken; the voltage to the upper plane is the ordinary
+    kernel of the section upside down. The distance to that plane also sets the fit margin, the beta estimate and the port
+    groups. Same line on top and bottom: Z0 53.8 / 53.6 ohm, |S21| within 0.1 dB. Unchanged for lines nearer the plane
+    below, midway between planes, or in a shielding box.
+    - Open (LIMITATIONS): with this port the caged via of decision 41 has S11 -17 dB at 30 GHz, openEMS -8.4 to -7.5 dB, Palace -8.9 to -8.5 dB.
+
 ## Validation baseline (keep these numbers when changing things)
 
 - εr=1 slab vs images: < 1e-6 (relative to 1/4πR), 1–30 GHz.

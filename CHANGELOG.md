@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fix: ports on a line below its reference plane** (decision 42), e.g. on the bottom side of a board. The line voltage went
+  to the plane below even when the line runs against the one above: Z0 fell from 52 to 38 ohm over 5-30 GHz and S21 of a plain
+  line was up to 1.2 dB off. **Results change for ports on lines nearer the plane above them.**
+
 - **New (opt-in): full-wave vias** (decision 41). `Solver(vias="full")`: vertical currents with the exact layered
   kernels (coupling to the traces, waves, barrel charge); `Mesh.split_barrels(4)`: four filaments per barrel, so the
   current may differ round it. Use both together. Shunt via under a through line, eps_r 3.66: the inductance

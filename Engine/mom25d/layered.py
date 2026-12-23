@@ -142,6 +142,28 @@ class Stackup:
         e = np.array([d.eps_r for d in self.layers[lo:k]])
         return float(t @ e / t.sum())
 
+    def return_above(self, name):
+        """True if a line on this level has its return current mostly in the plane (or cover) above it: more static
+        capacitance per area upwards than downwards."""
+        s, k = self.section(name), self.metals[name]
+        if not self.section_top_pec(s):
+            return False
+        ser = lambda a, b: sum(d.t / d.eps_r for d in self.layers[a:b])  # 1 / capacitance
+        return ser(k, self.bounds[s + 1]) < ser(self.bounds[s], k) * (1 - 1e-6)
+
+    def return_line(self, name):
+        """(distance, thickness-weighted eps_r) between a level and the plane its line returns in."""
+        if not self.return_above(name):
+            return self.level_h(name), self.eps_below(name)
+        lay = self.layers[self.metals[name]:self.bounds[self.section(name) + 1]]
+        h = sum(d.t for d in lay)
+        return h, sum(d.t * d.eps_r for d in lay) / h
+
+    def flipped_section(self, s):
+        """Closed section s upside down: line voltages to its upper plane are those of this stack to its ground."""
+        lo, hi = self.bounds[s], self.bounds[s + 1]
+        return Stackup(self.layers[lo:hi][::-1], {n: hi - k for n, k in self.metals.items() if lo < k < hi}, "pec")
+
     def covered(self, name):
         """True if there is dielectric (or a cover / plane) above the level."""
         s = self.section(name)

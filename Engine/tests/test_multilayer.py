@@ -140,3 +140,29 @@ def test_solder_mask_vs_openems():
     do = np.angle(ref["mask"] / ref["bare"])
     np.testing.assert_allclose(dm, do, rtol=0.1)
     assert np.all(np.abs(S["mask"][:, 0, 0]) < 0.02)
+
+
+def test_line_below_its_reference_plane():
+    """A line on the bottom of a board (plane 0.17 mm above, 2 mm of air to the ground below) is the same line as one on top:
+    its voltage goes to the plane above. Measured to the ground below, Z0 fell from 52 to 38 ohm over 5-30 GHz (|S21| +1.2 dB)."""
+    pytest.importorskip("triangle")
+    from mom25d import Dielectric, Layout, Solver, Stackup, mm
+
+    f, w, d = np.array([5e9, 15e9, 30e9]), 0.36 * mm, Dielectric(0.17 * mm, 3.4, 0.004)
+    top = Stackup([d], {"L": 1})
+    bottom = Stackup([Dielectric(2 * mm, 1.0, 1e-5), d, d], {"L": 1}, "air", planes={"P": 2})
+    assert bottom.return_above("L") and not top.return_above("L")
+    assert bottom.return_line("L") == pytest.approx((0.17 * mm, 3.4))
+    r = []
+    for st in (top, bottom):
+        lay = Layout()
+        for p in st.planes:
+            lay.add_plane(p)
+        lay.add_rect(-2 * mm, -w / 2, 2 * mm, w / 2, layer="L")
+        lay.add_port("1", (-2 * mm, 0), "-x", w, 8 * mm, layer="L")
+        lay.add_port("2", (2 * mm, 0), "+x", w, 8 * mm, layer="L")
+        r.append(Solver(lay.mesh(0.25 * mm, 0.06 * mm, kind="tri"), st, verbose=False).sweep(f, interp=None))
+    np.testing.assert_allclose(r[1].z0_line[:, 0].real, r[0].z0_line[:, 0].real, rtol=0.01)
+    np.testing.assert_allclose(r[1].gamma[:, 0].imag, r[0].gamma[:, 0].imag, rtol=0.01)
+    assert np.all(np.abs(20 * np.log10(np.abs(r[1].S[:, 1, 0]))) < 0.15)
+    assert np.all(np.abs(r[1].S[:, 0, 0]) < 0.003)
