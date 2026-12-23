@@ -109,6 +109,7 @@ Bare module names are in `Engine/mom25d/`.
 | `Engine/tests/test_fields.py` | kernels vs images / interface conditions, -Int E_z = line voltage, ground return current = -strip current, viewers write (~15 s) |
 | `Engine/tests/test_thick.py` | thick metal: twin mesh / walls, thick microstrip vs 2D FD, H-matrix == dense, per-sheet loss (~30 s) |
 | `Engine/tests/test_port_options.py` | struve nan repair, `Port(z0_from="reciprocity")`, `Solver(z0_recip_min=)`, current-only fit (`v_weight=0`) on an inverted strip over a dummy ground (~7 s) |
+| `skeleton/` (+ `Engine/docs/skeleton.md`, `tests/test_skeleton.py`, `Engine/tools/skeleton_bench.py`) | fast direct solver for chips (decision 39): `structure.py` (chip -> mesh), `quadmesh.py` + `ladders.py` + `groundmesh.py` (quadrilateral mesher), `cells.py`, `tables.py` (Green's functions, images), `tree.py` (plan), `kernels.py` + `linalg.py` + `nearpairs.py` (compiled loops), `correction.py` (residual, third order), `threads.py` (one BLAS thread per worker), `sweep.py` (adaptive sweep), `solver.py` (`SkeletonSolver`) |
 | `odb.py` | ODB++ reader (features, symbols, surfaces, EDA nets, matrix, drill-layer vias), `find_ports`, `layout_from_copper`, `stitched_pour` |
 | `Engine/tools/odb_import.py` | CLI: window + nets from ODB++ -> preview / sweep / .sNp (`--list-nets`, `--preview`) |
 | `Models/*/geometry/*.py` | notch_filter, lpf (stepped-impedance, textbook sections), gcpw_pour, via_transition, plane_transition: `layout()` + `substrate()` / `stackup()` |
@@ -793,6 +794,35 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     slope 0.3); a line section 5 317 -> 3 826. Opt-in (size=None: unchanged). Accuracy: the line section's 2-port S
     (25-33 GHz) differs from the uniform 0.2 mm mesh by max |dS| 0.003 (fine 0.15 / max 0.8) and 0.003 (0.2 / 1.2).
     `add_aperture(size=)` grades plane openings the same way.
+
+39. **Fast direct solver for chips** (2026-12-23, `skeleton/`). Unknowns are branch currents, potentials and charges
+    (complex symmetric matrix), eliminated over a binary tree in which every box keeps only the unknowns that the
+    distant outside needs. What made it fast and accurate:
+    - A loose tree (tol 3e-3) plus the residual of the full matrix. By symmetry the residual gives Y to third order in
+      the error of the tree. A tight tree without it costs 5 times more for the same accuracy.
+    - The selection must see the sheet impedance (`tree.SHEET_FREQ`). Without it the resistance of coils at low
+      frequencies was off by up to 30 % while S hardly showed it.
+    - Potentials of a conductor piece are carried as one common value plus differences. That keeps exact zeros and
+      makes single precision sufficient down to 10 MHz.
+    - The witness ring must be wide enough for the longest cells (narrow edge cells up to 30 um long).
+    - A mesh without hanging nodes and slivers matters more than fewer unknowns: a block-structured mesher separated
+      conductors at oblique edges without any message.
+    - An interface or a ground plane close to a metal is an image close to the source. With cells 20 times longer than
+      that distance the quadrature missed its peak (C of a plate 1 um above ground 6 % off). Images closer than
+      `cells.IMAGE_RANGE` of the cell length are therefore integrated in closed form (`GreenTable.split`). For all near
+      pairs this would cost 3 times the time and memory.
+    - Thin films between two metals: C is a small difference of large potentials. If the cells of the two metals do not
+      coincide, the 7 points per target triangle are too few (C off by up to 76 %). `Cells._film_pairs` divides such
+      triangles up to four times. The sheets of one metal have the same mesh, there the errors cancel.
+    - The sweep needs control points: interpolants of the same data can agree with each other and all be wrong. A sweep
+      that stopped at the first agreement missed weakly coupled resonances by up to 0.33 in S, now 0.011.
+    - Skeleton columns need a floor (`linalg.SHORTEST`), otherwise a long line with few unknowns per box loses digits
+      in single precision (error up to 0.13 without a warning, now below 1e-6).
+    - Traps: numba does not notice changes in functions imported from another file, so delete `skeleton/__pycache__`
+      after editing `linalg.py`; a first call compiles for one to four minutes; the run that compiles is not
+      bit-identical to later ones (1e-6 in Y), so tests must not compare box sizes.
+    - With `bottom="air"` a via has no image (`via_sections` returns -inf as bottom). An image that is wrongly there
+      changes S of an on-chip coupler by 2e-3 to 7e-3.
 
 ## Validation baseline (keep these numbers when changing things)
 
