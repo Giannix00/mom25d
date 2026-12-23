@@ -741,7 +741,8 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       1e-5 `test_via_port` turned non-passive (row sums of |S|^2 up to 1.066, |S33| 1.03), so the internal-port
       result depends on the kernel path (exactly lossless or not) in both directions. `Solver(tand_floor=1e-5)`
       is therefore opt-in (default None: unchanged); `Solver.lossless` keeps the user's value for the feed fit.
-      Validate internal ports on a uniform line for the stack in use. Open: find the cause.
+      Validate internal ports on a uniform line for the stack in use. Cause found 2026-12-23: decision 40; the
+      floor is no longer needed.
     - Bridges that only touch the copper edges are fine: a gap port whose bridge ends exactly on the line end /
       pad edge gave the same S as one reaching 40 um into the copper (tri: identical; grid: within 0.2 dB at
       20 GHz), so no overlap is needed (a suspicion during the investigation, checked and dropped).
@@ -805,6 +806,14 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Copper edges on a wall carry half RWGs (`Mesh.on_box`, T- = T+, sign +1 = current into the wall).
     - No Im gV(0) correction for via pairs in a box (decision 15): mode sums already give a purely reactive Z.
     - Box-wall ports: shunt gap capacitance, so check lines with two lengths.
+
+40. **Im gV(0) with dielectric loss** (2026-12-23, `solver._radiation_constant`). The correction of decision 15 read
+    Im gV at rho = 1e-6 h. With a complex eps the 1/R coefficient is complex there, so the "constant" was
+    Im(c) / (4 pi 1e-6 h): ~1e6 ohm times a matrix of ones in the via block, i.e. sum of via currents per level = 0.
+    Now taken from the same stack without loss at rho = 0 (one Sommerfeld sum; equal to the old value to 1e-14 for tan d 0).
+    It explains the open finding of decision 35 (internal ports depend on tan d being exactly 0): via port and gap-port lines
+    now give the same S for tan d 0, 1e-5 and (within the loss) 0.004. Why it stayed hidden: the via tests were lossless,
+    and fenced lines have vias in both directions (pair of fenced GCPW lines, 20 / 29 GHz: <= 0.1 dB change).
 
 ## Validation baseline (keep these numbers when changing things)
 

@@ -23,12 +23,21 @@ for tag, fig, geo in (("filter", 8, "Fig. 7"), ("vias", 10, "Fig. 9, with vias")
     ok = ~np.isnan(q).any(1)
     P = 10 ** (q[ok, 1:] / 20)
     S = np.stack([np.stack([P[:, 0], P[:, 1]], 1), np.stack([P[:, 1], P[:, 0]], 1)], 1).astype(complex)
+    curves = [dict(name="MoM2.5 (mom25d)", f=T.f, S=T.s_data)]
+    for case, nm in (("filter", ""), ("posts", ", three posts per joint"), ("wall", ", one block per joint")):
+        c = out / f"fdtd_{case}_0.1.csv"
+        if (case == "filter") == (tag == "filter") and c.exists():
+            r = np.genfromtxt(c, delimiter=",", skip_header=1)
+            a, b = r[:, 1] + 1j * r[:, 2], r[:, 3] + 1j * r[:, 4]
+            curves.append(dict(name=f"FDTD (openEMS){nm}", f=r[:, 0] * 1e9, S=np.stack([np.stack([a, b], 1), np.stack([b, a], 1)], 1)))
+            d = db[:, 1, 0] - np.interp(f, r[:, 0], 20 * np.log10(np.abs(b)))
+            print(f"  minus FDTD {case}: rms {np.sqrt(np.mean(d ** 2)):.2f} dB, max {np.abs(d).max():.2f} dB")
     page = Path(view3d.sparams_view(
-        [dict(name="MoM2.5 (mom25d)", f=T.f, S=T.s_data),
+        curves + [
          dict(name=f"Paper, Fig. {fig} (read off the plot)", f=q[ok, 0] * 1e9, S=S, kind="ref")],
         out / f"{tag}_response.html", title=f"Boxed filter ({geo})", theme="dark", key=[(0, 0), (1, 0)],
         subtitle="arXiv:2605.18492; S at the box walls, 50 ohm, not de-embedded",
-        notes=["The paper's curves hold magnitudes only (their phase here is meaningless); S22 is set to S11."]))
+        notes=["The paper's curves hold magnitudes only (their phase here is meaningless). In them and in the FDTD runs (port 1 driven) S22 is set to S11."]))
     try:
         from plotly.offline import get_plotlyjs
         t = page.read_text(encoding="utf-8")
