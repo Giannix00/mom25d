@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Fix: conductors built of several sheets joined by vias** (thick metal on a chip, sheets a few micrometres apart).
+  Two errors in the via rows, both small for board vias and large here:
+  (1) On triangle meshes the current of a via entered each sheet at the centre of the triangles that contain it, up to
+  half a cell beside its axis and elsewhere on every sheet. The current jumped between these points without any
+  inductance, so the joints short-circuited part of the conductor (up to 18 % of the inductance lost). It now
+  spreads over neighbouring triangles with its centre on the axis (`Mesh.via_share`).
+  (2) The sheet currents saw the average of both quadrature orders of the potential integrals, the vias only one of
+  them. The charge terms of a current loop through two vias therefore did not cancel and read as an inductance that
+  grows as 1/f^2 (a 60-um line: 124 pH at 1 GHz instead of 16 pH). Both now use the average, also in the H-matrix.
+  **Results change for models with vias on `kind="tri"` meshes**, on boards by less than the mesh error.
+  Tests: `test_stacked_sheets.py`.
+
 - **Fix: vias with any dielectric loss** (in every version since 0.1.0). With tan d > 0 in the layer next to a via's
   copper end, the sum of the currents of all vias ending on that copper level was forced to zero: a single grounding via,
   signal via or via port became an open circuit (shunt via at 5 GHz: S21 -0.02 dB instead of -30.8 dB). Many vias that

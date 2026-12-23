@@ -390,8 +390,8 @@ class AssemblyGeometry:
         ok = (ii >= 0) & (jj >= 0)
         self.gram = (ii[ok], jj[ok], (cA[:, :, None] * cA[:, None, :] * G)[ok])
 
-        # via segments: each drains its upper triangles (+1/A divergence) and
-        # feeds its lower ones (-1/A); Dvia[pad row, k]
+        # via segments: each drains its upper triangles (+share/A divergence)
+        # and feeds its lower ones (-share/A); Dvia[pad row, k]
         segs = getattr(mesh, "via_segments", [])
         self.nv = nv = len(segs)
         if nv:
@@ -407,11 +407,11 @@ class AssemblyGeometry:
                 ends = []
                 t = g["top_tris"]
                 if t is not None:  # None: the segment starts on a plane
-                    self.Dvia[self.pad_pos[t], k] += 1 / A[t].sum()
+                    self.Dvia[self.pad_pos[t], k] += g["top_share"] / A[t]
                     ends.append((tl[t[0]], 1.0))
                 t = g["bottom_tris"]
                 if t is not None:
-                    self.Dvia[self.pad_pos[t], k] -= 1 / A[t].sum()
+                    self.Dvia[self.pad_pos[t], k] -= g["bottom_share"] / A[t]
                     ends.append((tl[t[0]], -1.0))
                 self.via_ends.append(ends)
             if via_z is None:
@@ -467,7 +467,10 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
     Z = np.zeros((nb + nv, nb + nv), complex)
     Zb = Z[:nb, :nb]  # RWG block (view)
     if nv:
-        IVpad = np.zeros((geom.pad_tris.size, nt), complex)
+        # <1_pad, gV * 1_T> with the outer rule on the pad, and the same with the outer rule on T. The sheet currents see the
+        # mean of the two (averaging at the end); the via rows must use it too, or the charge terms of a current loop sheet -
+        # via - sheet - via do not cancel (33 ohm left instead of 0.1 for sheets 1.5 um apart)
+        IVpad = np.zeros((2, geom.pad_tris.size, nt), complex)
 
     if _fast.ENABLED:
         alltri = np.arange(nt)
@@ -479,7 +482,8 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
             if nv:
                 pos = geom.pad_pos[pb]
                 sel = pos >= 0
-                IVpad[pos[sel]] = IV[sel]
+                IVpad[0, pos[sel]] = IV[sel]
+                IVpad[1, :, pb] = IV[:, geom.pad_tris]
             continue
         K0A = np.zeros((nt, npb * K), complex)
         K1A = np.zeros((nt, npb * K, 2), complex)
@@ -497,7 +501,8 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
         if nv:
             pos = geom.pad_pos[pb]
             sel = pos >= 0
-            IVpad[pos[sel]] = IV[sel]
+            IVpad[0, pos[sel]] = IV[sel]
+            IVpad[1, :, pb] = IV[:, geom.pad_tris]
 
         vals = (jwmu * cA[pb][:, None, :, None] * cA[None, :, None, :] * IA
                 + inv_jwe * cV[pb][:, None, :, None] * cV[None, :, None, :] * IV[:, :, None, None])
@@ -517,7 +522,7 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
         if np.any(zs):
             Z[W["idx"], W["idx"]] += (zs[W["idx"]] if np.ndim(zs) else zs) * W["hl"]
     if nv:
-        Z[nb:, :nb], Z[nb:, nb:] = _via_blocks(geom, greens, IVpad, zs if zs_via is None else zs_via)
+        Z[nb:, :nb], Z[nb:, nb:] = _via_blocks(geom, greens, IVpad.mean(0), zs if zs_via is None else zs_via)
         Z[:nb, nb:] = Z[nb:, :nb].T
     # the exact Galerkin matrix is symmetric (reciprocity); averaging removes
     # the small asymmetry left by outer quadrature of near-singular terms
@@ -1113,10 +1118,10 @@ class Solver:
         for k, g in enumerate(m.via_segments):
             t = g["top_tris"]
             if t is not None:
-                div[t] += x[m.n_basis + k] / m.area[t].sum()
+                div[t] += np.multiply.outer(g["top_share"] / m.area[t], x[m.n_basis + k])
             t = g["bottom_tris"]
             if t is not None:
-                div[t] -= x[m.n_basis + k] / m.area[t].sum()
+                div[t] -= np.multiply.outer(g["bottom_share"] / m.area[t], x[m.n_basis + k])
         return -div / (1j * omega)
 
     def via_currents(self, x):

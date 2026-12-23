@@ -270,10 +270,11 @@ class HOperator:
 
     def _pad_setup(self, near_factor, far_factor, block):
         g = self.geom
-        self.pad_chunks = []
+        self.pad_chunks, self.pad_cols = [], []
         if self.nv:
             alltri = np.arange(g.nt)
             self.pad_chunks = self._chunks(g.pad_tris, alltri, near_factor, far_factor, block)
+            self.pad_cols = self._chunks(alltri, g.pad_tris, near_factor, far_factor, block)
 
     # ------------------------------------------------------------ assembly
     def _chunk(self, greens, lt, pb, r, groups, wo, Xw, src, need_A=True):
@@ -462,16 +463,20 @@ class HOperator:
         if self.nv:
             from .solver import _via_blocks
 
-            IVpad = np.zeros((g.pad_tris.size, g.nt), complex)
-            alltri = np.arange(g.nt)
-            for lt, pb, r, groups, wo, Xw in self.pad_chunks:
-                if _fast.ENABLED:
-                    _, IV = _fast.chunk_vals(greens, lt, pb, r, groups, wo, g.V, cA, cV, alltri, omega, jwmu,
-                                             inv_jwe)
-                else:
-                    _, IV = self._chunk(greens, lt, pb, r, groups, wo, Xw, alltri, need_A=False)
-                IVpad[g.pad_pos[pb]] = IV
-            Zvb, Zvv = _via_blocks(g, greens, IVpad, zs if zs_via is None else zs_via)
+            def potentials(chunks, src):
+                for lt, pb, r, groups, wo, Xw in chunks:
+                    if _fast.ENABLED:
+                        yield pb, _fast.chunk_vals(greens, lt, pb, r, groups, wo, g.V, cA, cV, src, omega, jwmu, inv_jwe)[1]
+                    else:
+                        yield pb, self._chunk(greens, lt, pb, r, groups, wo, Xw, src, need_A=False)[1]
+
+            # outer rule on the pad and on the other triangle, averaged as in solver.assemble()
+            IVpad = np.zeros((2, g.pad_tris.size, g.nt), complex)
+            for pb, IV in potentials(self.pad_chunks, np.arange(g.nt)):
+                IVpad[0, g.pad_pos[pb]] = IV
+            for pb, IV in potentials(self.pad_cols, g.pad_tris):
+                IVpad[1][:, pb] = IV.T
+            Zvb, Zvv = _via_blocks(g, greens, IVpad.mean(0), zs if zs_via is None else zs_via)
             self.Zxb[:self.nv] = Zvb
             self.Zxx[:self.nv, :self.nv] = Zvv
         if self.nf:

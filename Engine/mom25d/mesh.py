@@ -703,6 +703,18 @@ def _grid_lines(fixed, refine, lo, hi, max_cell, tol):
     return np.array(out)
 
 
+def _centred_shares(c, area, p):
+    """Shares >= 0 (sum 1) of triangles with centroids c whose centre is p, as uniform per area as possible, and the distance of
+    the centre reached from p."""
+    from scipy.optimize import nnls
+
+    s = np.sqrt(area.mean())
+    A = np.vstack([np.ones(len(area)), (c - p).T / s, 1e-3 * np.diag(np.sqrt(area.mean() / area))])
+    w, _ = nnls(A, np.r_[1.0, np.zeros(len(area) + 2)])
+    w /= w.sum()
+    return w, float(np.hypot(*(w @ c - p)))
+
+
 class Mesh:
     """Triangles of all metal layers on one shared tensor grid. Each layer
     has its own nodes, so RWG edges never join triangles of different
@@ -903,22 +915,31 @@ class Mesh:
         assign_levels() then splits vias into vertical segments."""
         self.vias = list(vias)
         self.via_attach = []
+        self.via_share = []  # the part of the via current each of these triangles takes
         for v in self.vias:
-            att = {}
+            att, share = {}, {}
             for li, name in enumerate(self.layer_names):
-                t = self._attach(v, li)
+                t, w = self._attach(v, li)
                 if t.size:
-                    att[name] = t
+                    att[name], share[name] = t, w
             for n in v.pad_layers():
                 if n in self.layer_names and n not in att:
                     x, y = v.xy
                     raise ValueError(f"via at ({x * 1e3:.4g}, {y * 1e3:.4g}) mm: no meshed copper "
                                      f"on layer {n}")
             self.via_attach.append(att)
+            self.via_share.append(share)
         # provisional order; Solver re-assigns with the stack order
         self.assign_levels(self.layer_names + self.planes)
 
     def _attach(self, v, li):
+        """Triangles of layer li that take the current of via v, and the share of each (sum 1).
+
+        They are those with their centroid inside the hole, at least the mesh cell containing its centre, with a uniform
+        current density. On an unstructured mesh the centre of these triangles is up to half a cell away from the via, and
+        elsewhere on the next layer: the current would jump between the two points without any inductance, which short
+        circuits a conductor built of several sheets joined by vias (up to 18 % of its inductance lost). There the current
+        is spread over the neighbouring triangles so that its centre is the via axis."""
         on = self.tri_layer == li
         c = self.centroid
         x, y = v.xy
@@ -927,15 +948,40 @@ class Mesh:
         if t.size == 0:
             t = self._containing_cell(x, y)
             t = t[on[t]]
-        return t
+        if self.xg is not None or not t.size:
+            return t, self.area[t] / self.area[t].sum()
+        best = None
+        for _ in range(6):  # rings of neighbours added until the centre can be reached
+            w, miss = _centred_shares(self.centroid[t], self.area[t], np.array(v.xy, float))
+            if best is None or miss < 0.98 * best[2]:
+                best = (t, w, miss)
+            if miss < 1e-3 * np.sqrt(self.area[t].mean()):
+                break
+            nb = self._neighbours()[t]
+            t = np.unique(np.r_[t, nb[nb >= 0]])
+        t, w, _ = best
+        keep = w > 1e-6
+        return t[keep], w[keep] / w[keep].sum()
+
+    def _neighbours(self):
+        """(Nt, 3) triangle across each edge, -1 at the rim. Other conductors are never reached."""
+        if getattr(self, "_nb", None) is None or len(self._nb) != len(self.tris):
+            e = np.sort(self.tris[:, [[1, 2], [2, 0], [0, 1]]], axis=-1).reshape(-1, 2)
+            key = e[:, 0] * (len(self.nodes) + 1) + e[:, 1]
+            o = np.argsort(key, kind="stable")
+            k = np.nonzero(key[o][1:] == key[o][:-1])[0]
+            nb = -np.ones(key.size, int)
+            nb[o[k]], nb[o[k + 1]] = o[k + 1] // 3, o[k] // 3
+            self._nb = nb.reshape(-1, 3)
+        return self._nb
 
     def assign_levels(self, order):
         """Split vias into vertical segments for a stack order (metal layer
         and inner plane names, bottom to top; "gnd" is below all of them).
 
         Unknown n_basis + k is the current of segment k flowing DOWN. It
-        leaves the triangles of its upper layer with a uniform charge
-        density and arrives in those of its lower layer (nothing for the
+        leaves the triangles of its upper layer in the shares of _attach()
+        and arrives in those of its lower layer (nothing for the
         ground plane or an inner plane): a half-RWG at each end, joined by
         the vertical current (a segment between two planes has no charge at
         all). The rest of each pad is ordinary RWG copper, so the horizontal
@@ -964,7 +1010,8 @@ class Mesh:
                 if a in frill_at:  # the segment below a frill node
                     self.frills[-1]["seg_low"] = len(self.via_segments)
                 self.via_segments.append(dict(via=k, top=a, bottom=b, top_tris=att.get(a),
-                                              bottom_tris=att.get(b)))
+                                              bottom_tris=att.get(b), top_share=self.via_share[k].get(a),
+                                              bottom_share=self.via_share[k].get(b)))
                 if b in frill_at:
                     self.frills.append(dict(via=k, plane=b, seg_up=len(self.via_segments) - 1,
                                             seg_low=None, a=0.5 * v.drill, b=0.5 * v.antipad_at(b),
