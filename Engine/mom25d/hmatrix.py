@@ -675,6 +675,10 @@ class HOperator:
                     Xs = sp.vstack([Xv, Xs[nv:]])
                     Zxx = Zxx.copy()
                     Zxx[:nv, :nv] += self._Q[nb:, nb:].toarray() - self._Qvv
+                    if self.wave is not None and not self.split_charge:  # the same cut at the pads, else loops through vias keep a charge
+                        g = self.geom  # (0.5 GHz, 4 filaments per via: 33 -> 8 iterations)
+                        P = self.Dvia.T @ np.where(self._via_kept(), 0, self.wave.ID[:, np.r_[:g.nv, g.nv + self.lin]])[g.pad_tris]
+                        Zxx[:nv, :nv] -= self.inv_jwe * (P + P.T)
                 if self.Zab is not None:
                     Za = self.Zab.tocoo()
                     rmax = np.zeros(Za.shape[0])

@@ -81,8 +81,9 @@ def test_gcpw_ports_vs_openems():
     f, s11r, s21r = d[:, 0], d[:, 1] + 1j * d[:, 2], d[:, 3] + 1j * d[:, 4]
     r = Solver(gcpw_layout().mesh(0.25 * mm, 0.05 * mm, kind="tri"), Substrate(ER, H),
                verbose=False).sweep(f)
-    np.testing.assert_allclose(r.eeff[:, 0], [2.725, 2.749], rtol=3e-3)
-    np.testing.assert_allclose(r.z0_line[:, 0].real, [47.8, 48.2], rtol=5e-3)
+    # default (full-wave) vias, unchanged on a 0.18 mm mesh; quasi-static vias 2.723 / 2.747, 47.8 / 48.2 ohm, S21 phase 0.4 deg farther from openEMS at 11 GHz
+    np.testing.assert_allclose(r.eeff[:, 0], [2.719, 2.735], rtol=3e-3)
+    np.testing.assert_allclose(r.z0_line[:, 0].real, [47.7, 47.96], rtol=5e-3)
     S = r.renormalize(50)
     assert np.all(np.abs(np.angle(S[:, 1, 0] / s21r, deg=True)) < 2.5)
     np.testing.assert_allclose(np.abs(S[:, 0, 0]), np.abs(s11r), atol=0.015)

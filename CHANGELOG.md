@@ -2,10 +2,16 @@
 
 ## Unreleased
 
+- **Results change: full-wave vias are now the default** (decision 53), each barrel as 4 filaments, in every solver. Coupling between lines through stitched
+  ground came out 15-30 dB too high before; now within about 2 dB of openEMS and Palace. Plain lines hardly change (eps_eff 0.2-0.4 % on a fenced GCPW).
+  Vias that pass a plane without connecting to it, and via ports, stay one filament. Models with a shielding box or thick metal keep the old vias and
+  give a warning. Slightly more unknowns. The old result: `Solver(vias="quasi-static")`. `vias="full"` still takes the barrels as the mesh has them.
+- Fixed: `vias="full"` without `antipad=` for a via that passes a plane gave a far too large mismatch (|S11| 0.66 instead of 0.22 at 15 GHz).
+- H-matrix solver with full-wave vias: fewer iterations at low frequency (0.5 GHz: 33 -> 8).
 - **Full-wave vias in the FFT and H-matrix solvers** (decision 52): `Solver(vias="full")`, with `Mesh.split_barrels(4)`, works with every method and
   large models no longer have to use the default vias. Costs little: N 20 914 with 992 via pieces 28-45 s per frequency and 5.3 GB (default vias 24-33 s,
   4.7 GB). S equal to the dense solver to 4e-5 (up to N 12 529). `"auto"` now chooses the method for them as for other models (before: always dense).
-  Results with `vias="full"` change by up to 2e-4 at 30 GHz (finer integration of the via field). The default via model is unchanged.
+  Results with `vias="full"` change by up to 2e-4 at 30 GHz (finer integration of the via field). The default changed later, see above.
 - **FFT solver: uneven meshes** (decision 51). The grid no longer follows the longest cell edge, so boards with large cells in open copper need far
   less memory and time: N 20 170 with 8 mm cells ran out of memory at 30 GB, now 4.6 GB and 31-51 s per frequency (H-matrix 14.5 GB, 138-297 s);
   N 12 028 11.6 -> 2.7 GB. `"auto"` now takes the FFT for these as well. S changes by up to about 2e-4.

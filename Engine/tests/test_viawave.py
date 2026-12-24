@@ -1,9 +1,11 @@
 """Full-wave via currents (viawave.py, Solver(vias="full")) and split barrels (Mesh.split_barrels)."""
+import warnings
+
 import numpy as np
 import pytest
 from scipy.special import hankel2
 
-from mom25d import Dielectric, Layout, Solver, Stackup, mm
+from mom25d import Dielectric, Layout, Solver, Stackup, Substrate, mm
 from mom25d.constants import C0, MU0
 from mom25d.viawave import SectionKernels
 
@@ -176,3 +178,94 @@ def test_auto_method_with_full_wave_vias(monkeypatch):
     monkeypatch.setattr(Solver, "HMATRIX_N", 100)
     monkeypatch.setattr(Solver, "AUTO_NEAR", 1.0)
     assert Solver(s.mesh, s.stack, verbose=False, vias="full").method == "pfft"
+
+
+def _pair():
+    """Two GCPW lines 4 mm apart in one stitched pour, 50 ohm gap ports at the line ends."""
+    from shapely.affinity import scale
+    from shapely.geometry import box
+
+    lay = Layout()
+    lines = [box(-4, y - 0.25, 4, y + 0.25) for y in (-2, 2)]
+    pour = box(-5.5, -5, 5.5, 5)
+    for q in lines:
+        pour = pour.difference(q.buffer(0.2, join_style=2))
+    for g in lines + [pour]:
+        lay.add_polygon(scale(g, mm, mm, origin=(0, 0)))
+    for y in (-2, 2):
+        for x in np.arange(-4.5, 4.6, 1.5):
+            for s in (-1, 1):
+                lay.add_via(x * mm, (y + 0.85 * s) * mm, drill=0.3 * mm)
+        for s in (-1, 1):
+            lay.add_via(4.5 * s * mm, y * mm, drill=0.3 * mm)
+            lay.add_gap_port(f"P{y}{s}", (3.99 * s * mm, y * mm), (4.21 * s * mm, y * mm), 0.5 * mm)
+    return lay
+
+
+def test_stitched_line_pair_vs_palace():
+    """Coupling between lines through stitched ground with the default vias (decision 53). Palace: near end -59.4 / -55.3 dB, far end
+    -55.0 / -50.1 dB at 10 / 20 GHz; openEMS within 0.6 dB of that. The quasi-static vias give -42.9 / -34.7 and -39.6 / -29.1 dB."""
+    pytest.importorskip("triangle")
+    r = Solver(_pair().mesh(0.6 * mm, 0.08 * mm, kind="tri"), Substrate(3.66, H, 0.0037), verbose=False).sweep(np.array([10, 20]) * GHz, interp=None)
+    db = 20 * np.log10(np.abs(r.renormalize(50)[:, :, 0]))
+    np.testing.assert_allclose(db[:, 2:], [[-59.4, -55.0], [-55.3, -50.1]], atol=1.5)
+
+
+def test_default_vias():
+    """vias="auto": 4 filaments except in vias that pass a plane and via ports; an earlier split by the user is kept; a later quasi-static
+    Solver on the same mesh gets the vias as drawn; box and thick metal: quasi-static with a warning."""
+    from test_antipad import plane_stack, transition
+
+    s = Solver(transition(0.7 * mm), plane_stack(), verbose=False)
+    m = s.mesh
+    assert s.vias_full and len(m.vias) == 1 + 4 * 4 and len(m.whole_vias) == 5 and m.vias[0].drill == 0.3 * mm
+    q = Solver(m, plane_stack(), verbose=False, vias="quasi-static")
+    assert len(q.mesh.vias) == 5 and not q.vias_full and len(s.mesh.vias) == 17
+    assert len(Solver(transition(None).split_barrels(3), plane_stack(), verbose=False).mesh.vias) == 15
+    sub = Substrate(3.66, H, 0.0037)
+
+    def pad(**kw):
+        lay = Layout()
+        lay.add_rect(-1 * mm, -1 * mm, 1 * mm, 1 * mm)
+        lay.add_via(-0.5 * mm, 0, drill=0.3 * mm)
+        lay.add_via(0.5 * mm, 0, drill=0.3 * mm)
+        return lay
+
+    lay = pad()
+    lay.add_via_port("V", 1)
+    s = Solver(lay.mesh(0.25 * mm), sub, verbose=False)
+    assert len(s.mesh.vias) == 5 and np.count_nonzero(s.mesh.internal_port_vectors()) == 1
+    assert Solver(s.mesh, sub, verbose=False).mesh is s.mesh
+
+
+def test_no_barrel_charge_at_a_plane_without_antipad():
+    """A via that passes a plane without a given antipad (hole of the barrel's own size): full-wave gives the same as before, not the
+    capacitance of that hole (|S11| was 0.66 at 15 GHz)."""
+    from test_antipad import plane_stack, transition
+
+    a, b = (Solver(transition(None), plane_stack(), verbose=False, vias=v).sweep([15 * GHz], interp=None).renormalize(50)[0] for v in ("auto", "quasi-static"))
+    assert abs(abs(a[0, 0]) - abs(b[0, 0])) < 0.04 and abs(np.angle(a[1, 0] / b[1, 0], deg=True)) < 2
+
+
+@pytest.mark.parametrize("what", ["box", "thick"])
+def test_default_vias_fall_back_with_a_warning(what):
+    """Shielding box, thick metal: quasi-static vias, as drawn, with a warning; not when they are asked for."""
+    lay = Layout()
+    lay.add_rect(-1 * mm, -W / 2, 1 * mm, W / 2)
+    lay.add_port("1", (-1 * mm, 0), "-x", W, 4 * mm)
+    lay.add_via(0, 0, drill=0.3 * mm)
+    st = Stackup([Dielectric(H, 3.66)] * 2, {"top": 1}, "pec")
+    if what == "box":
+        lay.add_box(-6 * mm, -3 * mm, 3 * mm, 3 * mm)
+        reason = "shielding box"
+    else:
+        lay.add_thickness("top", "top_t")
+        st = Stackup([Dielectric(H, 3.66), Dielectric(0.035 * mm, 1.0)], {"top": 1, "top_t": 2})
+        reason = "thick metal"
+    m = lay.mesh(0.4 * mm)
+    with pytest.warns(UserWarning, match=reason):
+        s = Solver(m, st, verbose=False)
+    assert not s.vias_full and len(s.mesh.vias) == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Solver(m, st, verbose=False, vias="quasi-static")

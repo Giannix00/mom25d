@@ -54,7 +54,7 @@ def test_dense_fill_matches_numpy(case):
 
 def test_hmatrix_fill_matches_numpy():
     m = gcpw()
-    sol = Solver(m, Substrate(3.66, 0.254 * mm, 0.0037, 5.8e7), verbose=False, method="hmatrix")
+    sol = Solver(m, Substrate(3.66, 0.254 * mm, 0.0037, 5.8e7), verbose=False, method="hmatrix", vias="quasi-static")
     op = HOperator(sol, verbose=False, leaf=32)
     g, zs = sol.greens(7e9), sol.surface_impedance(7e9)
     x = np.random.default_rng(0).standard_normal(m.n_unknowns) * (1 + 0.5j)

@@ -103,7 +103,7 @@ def model_page(lay, mesh, st, out, title, origin=(0.0, 0.0), notes=()):
                          visible=False, hoverinfo="skip"), "mesh")
     # vias (each via from its top to its bottom level)
     items = [(v.xy[0] * MMF + o[0], v.xy[1] * MMF + o[1], v.drill * MMF, *sorted((zl(v.top), zl(v.bottom))))
-             for v in mesh.vias]
+             for v in getattr(mesh, "whole_vias", mesh.vias)]
     if items:
         X, Y, Z, I, J, K = _cyl(items)
         add(go.Mesh3d(x=X, y=Y, z=Z, i=I, j=J, k=K, color="#d9d4c7", flatshading=True, name=f"vias ({len(items)}, true drill)",

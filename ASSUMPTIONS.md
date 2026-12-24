@@ -27,7 +27,9 @@ another solver: a difference may be one of these, not an error. Things that fail
 - **Conductor loss**: skin-effect surface impedance Z_s = k_c coth(k_c t) / sigma on the sheet; ground-plane loss
   from the image return current (valid for k1 h << 1, D13).
 - **Dielectric loss**: complex eps_r = eps_r (1 - j tan d).
-- **Vias are quasi-static** in open sections (partial inductance of the barrel + image); in sections closed by two
+- **Vias are full-wave** (D41, D52, D53): vertical current varying linearly along each segment, coupled to the traces through the exact layered kernels;
+  each barrel 4 filaments, or one of the drill radius (vias passing a plane, via ports). Not covered: next item.
+- **Quasi-static vias** in a shielding box, with thick metal, or with `vias="quasi-static"`: in open sections (partial inductance of the barrel + image); in sections closed by two
   PEC planes they carry the parallel-plate TEM + TM_n modes, whose TEM real part is power lost to the infinite plate
   pair (D15, D18). No mutual inductance between vertical and horizontal currents (PEEC, D15). The barrel current is a
   filament of the drill radius; a via attaches to the copper inside its hole.
