@@ -93,9 +93,8 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
   (largest / median edge 5: |dS| <= 2e-4) but gain nothing beyond about twice the fine cell: N 7579 (0.6 mm coarse cells) 7.3 s, N 5845 (2 mm) 9.7 s. Tested to
   N 58 000; plane apertures: N 14 373, 6 662 of them in the opening, |dS| <= 2.4e-4 but hardly faster than the H-matrix (184-537 s per
   frequency: the opening's own block is stored in full).
-- **FFT solver on very uneven meshes runs out of memory**: about 250 bytes per near pair, and every pair within 2.8 x the longest edge is near.
-  N 20 170 with 8 mm cells in open copper and 0.25 mm at the lines: killed at 30 GB (H-matrix 14.5 GB). `"auto"` takes the H-matrix there
-  (more than 15 % of the pairs near); with `method="pfft"` check `mom25d.pfft.near_share(mesh)` first or limit the longest cell.
+- FFT solver: memory follows the near pairs of triangles, measured 2.0-4.7 GB for 1.3-3.6 million (N 8 000 - 23 000, uneven meshes, D51).
+  `mom25d.pfft.near_share(mesh)` gives their share of all pairs; `"auto"` takes the H-matrix above 15 %.
 - `Solver(method="auto")` may pick the FFT or the H-matrix; `memory_estimate()` then returns None (use `method="dense"` to get it).
 - `FreqInterp` stores dense matrices and is off for H-matrix and aperture models.
 - Dense solves above N ~ 32.8 k (2 N² >= 2^31): scipy's standard wheels have an LP64 LAPACK (32-bit indices), whose

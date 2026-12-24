@@ -689,8 +689,7 @@ the thread count (default 8; all 22 threads of this box were 2× slower).
 `Solver(..., method="hmatrix")`). Above 7000 unknowns, or when a dense Z
 would not fit in memory, `"auto"`, the default, takes the FFT solver
 (`pfft.py`, `method="pfft"`: far couplings on a regular grid; faster and
-usually smaller), and this one on meshes with very uneven cells or without
-numba:
+usually smaller), and this one without numba:
 
 - The RWG unknowns form a cluster tree. Well-separated cluster pairs
   (max diameter ≤ distance, and ≥ 5 cell sizes apart) are stored as

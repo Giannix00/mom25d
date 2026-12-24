@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+- **FFT solver: uneven meshes** (decision 51). The grid no longer follows the longest cell edge, so boards with large cells in open copper need far
+  less memory and time: N 20 170 with 8 mm cells ran out of memory at 30 GB, now 4.6 GB and 31-51 s per frequency (H-matrix 14.5 GB, 138-297 s);
+  N 12 028 11.6 -> 2.7 GB. `"auto"` now takes the FFT for these as well. S changes by up to about 2e-4.
+- **Faster set-up, all methods**: the 1/R integrals over triangles are compiled when numba is installed (4-8x faster; same numbers).
 - **Fixed: the FFT solver stopped with an AssertionError on boards with copper on two levels** separated by a plane, or farther apart than about
   three times the longest cell edge. Since `"auto"` takes the FFT for large models, such boards above 7000 unknowns failed. No wrong results.
 - **`Solver(method="auto")`, the default, now takes the FFT solver for large models** (decision 50): above 7000 unknowns or when a dense Z does not
   fit in memory, where it took the H-matrix. Up to 14x faster per frequency and usually less memory; S differs by up to about 2e-4.
-  The H-matrix stays for meshes with very uneven cells (the FFT would run out of memory) and without numba. Boxes and full-wave vias: dense as before.
+  The H-matrix stays without numba and where too many couplings are near. Boxes and full-wave vias: dense as before.
   To keep the old choice: `method="hmatrix"`.
 - **New: adaptive frequency sweep** `sweep(freqs, adaptive=True)` (decision 46), any solver method: solves a few of the frequencies, fits a rational
   function through S and stops when it predicts new points to 1e-3 (or `adaptive=<error>`). Notch filter 12 of 191 points, coupled

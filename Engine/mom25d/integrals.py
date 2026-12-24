@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from . import _fast
+
 # Dunavant degree-5, 7-point rule (barycentric coords, weights sum to 1)
 _a1, _b1 = 0.059715871789770, 0.470142064105115
 _a2, _b2 = 0.797426985353087, 0.101286507323456
@@ -33,6 +35,12 @@ def potential_integrals(verts, r, d=0.0):
       I1 : (N,K,2)   Int_T (r'-r)/R dS'   (in-plane part)
     (Wilton et al., IEEE T-AP 1984.)
     """
+    if _fast.ENABLED:
+        return _fast.potential_integrals(np.asarray(verts, float), np.asarray(r, float), abs(float(d)))
+    return _potential_integrals(verts, r, d)
+
+
+def _potential_integrals(verts, r, d):
     d = abs(float(d))
     d2 = d * d
     I0 = 0.0

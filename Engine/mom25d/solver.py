@@ -913,7 +913,7 @@ class Solver:
                     hmatrix.py), "pfft" (far couplings by FFT, pfft.py)
                     or "auto": dense up to HMATRIX_N unknowns while a dense
                     Z fits in memory, else pfft; hmatrix without numba or
-                    on meshes too uneven for one grid (AUTO_NEAR).
+                    when too many couplings are near (AUTO_NEAR).
         v_weight  : weight of the line voltage in the wave fit (fit_waves;
                     default VOLTAGE_WEIGHT = 1). 0 fits the feed currents
                     only: use it when some port's line voltage is not valid
@@ -1265,7 +1265,7 @@ class Solver:
 
     OPEN = 1e12  # ohm: an unloaded lumped gap
     HMATRIX_N = 7000  # "auto": FFT or H-matrix solver above this many unknowns
-    AUTO_NEAR = 0.15  # "auto": H-matrix instead of FFT when more than this share of the triangle pairs is near on the FFT's grid
+    AUTO_NEAR = 0.15  # "auto": H-matrix instead of FFT when more than this share of the triangle pairs is near for the FFT
 
     def lumped_impedance(self, freq):
         """D: (n_lumped x n_lumped) impedance of the components across the

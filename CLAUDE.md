@@ -925,6 +925,24 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - |dS| <= 2.4e-4 in all but the 72 % case (1e-3 at 30 GHz).
     - All of these had one copper level. With two (plane between them, or far apart) the FFT stopped on an assertion, found the same day: scipy's K + K.T
       drops exact zeros, and the near pairs of K were chosen without the height. Fixed; `test_two_levels_apart`.
+51. **FFT on uneven meshes** (2026-12-24, `pfft.py`, tests `test_uneven_mesh`, `test_even_mesh_keeps_longest_edge`). The grid pitch was 0.4 x the longest
+    edge, so a few large triangles made everything near. Now `cell_size(mesh)` sets it: the cell between the longest and the median edge with the
+    lowest estimated time (`T_PAIR` per near pair, `T_NODE` per grid node, fitted to 14 runs).
+    - Triangles larger than the cell are cut into n x n for the projection, a stencil per point (`_spread`, boxes of different size in `_Sources`).
+      The exact integrals still use the whole triangle. Near: centroid distance <= near range + what each triangle reaches beyond a cell (`_extent`).
+    - One cluster tree per size class (`_root`), else one large triangle makes a cluster of small ones near to everything.
+    - Grid values of the near pairs are computed from the larger source of each pair and mirrored.
+    - `integrals.potential_integrals` compiled (`_fast`, same numbers to 1e-12): the set-up of N 12 028 took 20 s, now 5 s. Used by all methods.
+    - s per frequency at 1 / 10 / 30 GHz, peak memory; before (D50) -> now, H-matrix in brackets. |dS| to the H-matrix <= 1.6e-4 in all.
+      - N 20 170, edges 0.25 mm median / 8 mm longest: killed at 30 GB -> 31 / 39 / 51 s, 4.6 GB (138-297 s, 14.5 GB).
+      - N 8380, 0.26 / 7.5 mm: 41 / 41 / 42 s, 12.8 GB -> 15 / 15 / 19 s, 2.0 GB (36 / 34 / 29 s, 4.5 GB).
+      - N 12 028, 0.30 / 4.0 mm: 51 / 55 / 191 s, 11.6 GB -> 22 / 26 / 27 s, 2.7 GB (89 / 48 / 56 s, 8.6 GB).
+      - N 8871, 0.30 / 2.5 mm: 18 / 18 / 23 s, 5.5 GB -> 13 / 15 / 20 s, 2.0 GB (44 / 27 / 34 s, 4.9 GB).
+      - N 15 593, 0.40 / 2.2 mm: 33 / 41 / 60 s, 7.5 GB -> 25 / 29 / 41 s, 3.1 GB (240 / 97 / 74 s, 9.5 GB).
+      - N 23 232, 0.26 / 1.9 mm: 68 / 74 / 87 s, 13.3 GB -> 25 / 37 / 50 s, 4.7 GB (272 / 116 / 122 s, 16.1 GB).
+    - Low frequency, N 8380 against dense at 0.1 / 0.3 / 1 GHz: 4.5e-4 / 1.1e-4 / 3.1e-5 (H-matrix 8.5e-5 / 1.3e-5 / 3.4e-6).
+    - Plane opening (N 14 373) and printed filter (N 11 136): |dS| to the H-matrix <= 2.3e-4 (as before) and 4.7e-5.
+    - `near_share` is 1-4 % on all of these, so `"auto"` takes the FFT; `AUTO_NEAR` stays as a guard.
 
 ## Validation baseline (keep these numbers when changing things)
 

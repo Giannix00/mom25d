@@ -49,6 +49,39 @@ if ENABLED:
     # all 22 (hyper)threads of the WSL box were 2x slower than 4-16
     nb.set_num_threads(min(int(os.environ.get("MOM25D_THREADS", 8)), nb.config.NUMBA_NUM_THREADS))
 
+    @nb.njit(parallel=True, cache=True, error_model="numpy")
+    def potential_integrals(V, r, d):
+        """integrals.potential_integrals, compiled."""
+        N, K, d2 = V.shape[0], r.shape[0], d * d
+        I0, I1 = np.empty((N, K)), np.empty((N, K, 2))
+        for n in nb.prange(N):
+            for k in range(K):
+                s0 = sx = sy = 0.0
+                for i in range(3):
+                    p, q = (i + 1) % 3, (i + 2) % 3
+                    ax, ay = V[n, p, 0] - r[k, 0], V[n, p, 1] - r[k, 1]
+                    bx, by = V[n, q, 0] - r[k, 0], V[n, q, 1] - r[k, 1]
+                    lx, ly = V[n, q, 0] - V[n, p, 0], V[n, q, 1] - V[n, p, 1]
+                    ln = np.sqrt(lx * lx + ly * ly)
+                    lx, ly = lx / ln, ly / ln
+                    lm, lp = ax * lx + ay * ly, bx * lx + by * ly
+                    t = ax * ly - ay * lx  # signed distance to the edge line
+                    Rm, Rp = np.sqrt(ax * ax + ay * ay + d2), np.sqrt(bx * bx + by * by + d2)
+                    R02 = t * t + d2
+                    lg = 0.0
+                    if np.sqrt(R02) > 1e-12 * ln:
+                        fp = Rp + lp if lp >= 0 else R02 / (Rp - lp)
+                        fm = Rm + lm if lm >= 0 else R02 / (Rm - lm)
+                        lg = np.log(fp / fm)
+                    s0 += t * lg
+                    if d:
+                        s0 -= d * (np.arctan2(t * lp, R02 + d * Rp) - np.arctan2(t * lm, R02 + d * Rm))
+                    f = 0.5 * (R02 * lg + lp * Rp - lm * Rm)
+                    sx += ly * f
+                    sy -= lx * f
+                I0[n, k], I1[n, k, 0], I1[n, k, 1] = s0, sx, sy
+        return I0, I1
+
     @nb.njit(cache=True, inline="always")
     def _interval(x, r):
         # scipy find_interval: x[i] <= r < x[i+1], clipped to the end intervals
