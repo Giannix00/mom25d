@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **New: gap ports with the voltage spread over the gap** `add_gap_port(..., source="sheet")` (decision 54), like the lumped port of a 3-D solver. The delta
+  gap (still the default) adds about 20 fF per port on a 0.5 x 0.2 mm bridge. Two GCPW lines, 5-30 GHz: rms difference of S11 and S21 to openEMS and Palace
+  0.12-0.15 -> 0.05-0.07 (linear; the two differ by 0.03-0.05 from each other). Coupling between the lines changes little.
 - **Results change: full-wave vias are now the default** (decision 53), each barrel as 4 filaments, in every solver. Coupling between lines through stitched
   ground came out 15-30 dB too high before; now within about 2 dB of openEMS and Palace. Plain lines hardly change (eps_eff 0.2-0.4 % on a fenced GCPW).
   Vias that pass a plane without connecting to it, and via ports, stay one filament. Models with a shielding box or thick metal keep the old vias and

@@ -46,7 +46,8 @@ another solver: a difference may be one of these, not an error. Things that fail
 - **Line voltage** = -∫E_z dz from the plane below the strip; Z0 from it (or from reciprocity, D5, D28).
 - **Gap (internal) ports and lumped components**: a delta gap across a short bridge; the port voltage is the gap
   voltage, the reference impedance z_ref (50 ohm). The bridge and its slot are part of the port: S includes their
-  parasitics until de-embedded (D35).
+  parasitics until de-embedded (D35). With `source="sheet"` the voltage is a uniform field over the open part of the
+  bridge, as in the lumped ports of 3-D solvers (D54); less capacitance, the bridge's inductance stays.
 - **S-parameter blocks** (Touchstone) are connected as ideal networks at gap ports: their reference planes are the
   gap ports, with no extra coupling to the layout.
 - **Reciprocal, linear, passive** structure (except connected active S-parameter blocks).

@@ -971,6 +971,14 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Preconditioner (H-matrix): the cut of the via fields now also at the pads, else loops through vias keep a charge. 4 filaments, 0.5 GHz: 33 -> 8
       iterations, 0.1 GHz 210 -> 80 (FFT 8).
 
+54. **Gap ports with a spread source** (2026-12-24, `add_gap_port(source="sheet")`, `Mesh._sheet_vector`; opt-in). Port vector int_R f . u dS / L over the
+    open part R of the bridge (bridge minus the other copper of the layer) instead of the edge lengths of the gap cut; same for a uniform current. Nothing
+    else in the solver changes, so it works with every method and with S-parameter networks at the ports.
+    - Reason: two GCPW lines with gap ports, S11 at 20 GHz -19.9 dB (4 mm long) against openEMS -11.9 and Palace -13.3. The line itself was right
+      (eps_eff from two lengths within 0.3 % of Palace); taking 20 fF off each port closed most of the difference. With the sheet source -13.8 dB.
+    - rms of |dS11, dS21| over 5-30 GHz to openEMS / Palace: 4 mm lines 0.126 / 0.121 -> 0.058 / 0.068, 8 mm lines 0.150 / 0.135 -> 0.052 / 0.048 (linear).
+      Halving the edge cells changes it by less than 0.01.
+
 ## Validation baseline (keep these numbers when changing things)
 
 - εr=1 slab vs images: < 1e-6 (relative to 1/4πR), 1–30 GHz.

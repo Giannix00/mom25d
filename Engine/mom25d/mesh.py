@@ -370,6 +370,8 @@ class Layout:
         g = Port(name, tuple(a), d, width, length, gap_from_end=0.5 * length, layer=layer)
         g.value = None if value is None else (parse(value) if isinstance(value, str) else as_value(value))
         self.lumped.append(g)
+        g.source = "delta"
+        g.shape = ("rects", len(self.rects)) if g.aligned else ("polys", len(self.polys))  # the bridge's own copper
         if g.aligned:
             self.add_rect(*g.rect(), layer=layer)
         else:
@@ -404,12 +406,18 @@ class Layout:
         self.add_component(model, gaps)
         return gaps
 
-    def add_gap_port(self, name, a, b, width, layer="top", z_ref=50.0):
+    def add_gap_port(self, name, a, b, width, layer="top", z_ref=50.0, source="delta"):
         """Internal port (an S-parameter port of the solution, reference
         impedance z_ref [ohm]) across a delta gap: a copper bridge from pad
         point a to pad point b (x, y) [m] like add_lumped, voltage a -> b.
-        E.g. a device pin (a) to its ground pad (b)."""
+        E.g. a device pin (a) to its ground pad (b).
+        source: "delta" (a gap across the middle of the bridge; the halves of
+        the bridge add capacitance) or "sheet" (the voltage spread evenly over
+        the open part of the bridge, like the lumped port of a 3-D solver)."""
+        if source not in ("delta", "sheet"):
+            raise ValueError("source must be 'delta' or 'sheet'")
         g = self.add_lumped(name, a, b, width, None, layer)
+        g.source = source
         self.internal_ports.append(dict(kind="gap", name=name, z_ref=float(z_ref)))
         return g
 
@@ -1208,15 +1216,57 @@ class Mesh:
 
     def lumped_vectors(self):
         """(N_unknowns x n_lumped) signed edge lengths l of each internal
-        port's gap cut (delta-gap excitation; port current = l . x)."""
+        port's gap cut (delta-gap excitation; port current = l . x); for a
+        port with source="sheet" see _sheet_vector."""
         lps = list(getattr(self.layout, "lumped", []))
         Lm = np.zeros((self.n_unknowns, len(lps)))
         for k, p in enumerate(lps):
+            if getattr(p, "source", "delta") == "sheet":
+                Lm[:, k] = self._sheet_vector(p)
+                continue
             idx, sgn = self.cut_edges(p, p.s_gap)
             if idx.size == 0:
                 raise ValueError(f"lumped {p.name}: no mesh edges on its gap")
             Lm[idx, k] = -sgn * self.edge_len[idx]  # current a -> b
         return Lm
+
+    def _sheet_vector(self, port):
+        """Port voltage spread as a uniform field over the open part R of the
+        bridge (the bridge without the copper it overlaps), along a -> b:
+        int_R f . u dS / L with L = area(R) / width. For a current that is
+        uniform along the bridge this is the current through it, as for the
+        delta gap."""
+        import shapely
+        from shapely.geometry import box
+
+        lay, bridges = self.layout, [q.shape for q in self.layout.lumped]
+        copper = [box(*r) for i, (r, n) in enumerate(zip(lay.rects, lay.rect_layers))
+                  if n == port.layer and ("rects", i) not in bridges]
+        copper += [g for i, (g, n) in enumerate(zip(lay.polys, lay.poly_layers))
+                   if n == port.layer and ("polys", i) not in bridges]
+        copper += [shapely.Point(v.xy).buffer(v.pad / 2, quad_segs=8) for v in lay.all_vias() if port.layer in v.pad_layers()]
+        copper += [shapely.Polygon(q.corners()) for q in lay.ports if q.layer == port.layer]
+        copper += [g for (g, _), p in zip(lay.resolved_pours(), lay.pours) if p.layer == port.layer]
+        R = shapely.Polygon(port.corners()).difference(shapely.union_all(copper))
+        if R.area < 1e-3 * port.width ** 2:
+            raise ValueError(f"gap port {port.name}: no open gap between its two ends")
+        li = self.layer_names.index(port.layer)
+        lo, hi = np.array(R.bounds[:2]), np.array(R.bounds[2:])
+        near = np.nonzero(((self.tri_layer == li) | (self.tri_layer == self.twin_layer[li]))
+                          & np.all((self.verts.max(1) > lo) & (self.verts.min(1) < hi), axis=1))[0]
+        part = shapely.intersection(shapely.polygons(self.verts[near]), R)
+        A = shapely.area(part)
+        near, part, A = near[A > 0], part[A > 0], A[A > 0]
+        sheets = 2 if self.twin_layer[li] >= 0 else 1  # thick metal: the current of both sheets
+        if abs(A.sum() / (sheets * R.area) - 1) > 0.02:
+            raise ValueError(f"gap port {port.name}: the mesh covers {A.sum() / (sheets * R.area):.0%} of its gap")
+        c = np.stack([shapely.get_x(shapely.centroid(part)), shapely.get_y(shapely.centroid(part))], 1)
+        b = self.tri_basis[near]
+        f = self.tri_sign[near] * self.edge_len[np.maximum(b, 0)] / (2 * self.area[near, None]) \
+            * ((c[:, None] - self.verts[near]) @ port.u)
+        out = np.zeros(self.n_unknowns)
+        np.add.at(out, b[b >= 0], (f * A[:, None] * port.width * sheets / A.sum())[b >= 0])
+        return out
 
     def cut_positions(self, port):
         if self.xg is None:
