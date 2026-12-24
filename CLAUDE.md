@@ -465,7 +465,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 
 24. **Compressed solver** (`hmatrix.py`, `Solver(method=)`; auto above
    `Solver.HMATRIX_N` = 7000 unknowns or when 3 dense Z do not fit in 60 %
-   of free memory):
+   of free memory; since decision 50 only where the FFT solver does not suit):
    - Partition must be symmetric: split the cluster with the larger
      (diam, id) -- with ties broken by order, (a,b) and (b,a) split
      differently on regular grid meshes and far blocks applied with their
@@ -913,6 +913,16 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - 0.5 mm lines 0.15 mm apart on 0.254 mm: Zdiff / Zcomm against a 2-D static solution +2.0 / +0.8 % (edge cell 0.05 mm), +0.7 / +0.3 % (0.015 mm;
       single line +1.1 / +0.4 %), eps_eff within 0.6 %; residual 5e-4 / 3e-3, mode conversion 3e-6.
     - Without `pairs` S (50 ohm) of that 8 mm line is wrong by 0.05 at 2 GHz to 0.31 at 20 GHz, near-end crosstalk by up to 26 dB.
+50. **`method="auto"` takes the FFT** (2026-12-24, `Solver._auto_method`, `pfft.near_share`) where it took the H-matrix, except when more than
+    `AUTO_NEAR` = 15 % of the triangle pairs lie within the FFT's near range (7 cells of 0.4 x the longest edge) or numba is missing.
+    s per frequency (5 / 1 / 10 / 30 GHz, the first with set-up), peak memory, FFT against H-matrix, same iterations:
+    - near share 1.9 %, N 21 170: 44 / 27 / 34 / 47 s, 5.0 GB; 160 / 367 / 191 / 121 s, 15.5 GB. 7.2 %, N 23 232: 133 / 68 / 74 / 87 s, 13.3 GB;
+      254 / 272 / 116 / 122 s, 16.1 GB. 8.6 %, N 15 593: 53 / 33 / 41 / 60 s, 7.5 GB; 132 / 240 / 97 / 74 s, 9.5 GB.
+    - 12.6 % (printed filter, coplanar ground), N 11 136: 28 / 17 / 16 / 17 s, 5.8 GB; 71 / 61 / 43 / 26 s, 6.5 GB.
+    - 19.5 %, N 8871: 33 / 18 / 18 / 23 s, 5.5 GB; 44 / 44 / 27 / 34 s, 4.9 GB. 23.1 %, N 12 028: 79 / 51 / 55 / 191 s, 11.6 GB; 286 / 89 / 48 / 56 s,
+      8.6 GB. 72 %, N 8380: 66 / 41 / 41 / 42 s, 12.8 GB; 49 / 36 / 34 / 29 s, 4.5 GB. 39 %, N 20 170: killed at 30 GB; 14.5 GB.
+    - Plane opening, N 14 373 (6662 in the opening): 184 / 537 / 469 / 245 s; 202 / 525 / 2649 / 188 s. 66 iterations at 1 GHz.
+    - |dS| <= 2.4e-4 in all but the 72 % case (1e-3 at 30 GHz).
 
 ## Validation baseline (keep these numbers when changing things)
 
@@ -1031,7 +1041,8 @@ reference cases (e.g. coupled lines) before trusting new features.
 
 **From 2026-12-23 (FFT solver, decision 43):**
 - ~~Thick metal in the FFT solver~~ done 2026-12-24 (decision 45).
-- `method="auto"` choosing the FFT. (30 GHz iterations and ports solved together: decision 48.)
+- ~~`method="auto"` choosing the FFT~~ done 2026-12-24 (decision 50). (30 GHz iterations and ports solved together: decision 48.)
+- FFT on uneven meshes: the longest edge sets the grid and the near range of the whole board (decision 50). Plane openings in the FFT: their block is dense.
 
 **From 2026-10-14 (internal ports / aperture models, decision 35):**
 - Root cause of the tan d = 0 internal-port error (kernel path for real-axis poles near the gap).
@@ -1044,7 +1055,7 @@ reference cases (e.g. coupled lines) before trusting new features.
   not show; `fields.plane_currents` ignores aperture fields (image of the sheet currents only) -- for aperture
   models take the plane current from n x H including M.
 - Thin-sheet effective width (edge expansion / Hammerstad dW) as an option, instead of hand-tuned edge offsets.
-- `Solver(method="auto")` may pick the H-matrix method; `memory_estimate()` then returns None (callers that
+- `Solver(method="auto")` may pick the FFT or H-matrix method; `memory_estimate()` then returns None (callers that
   print it need `method="dense"`).
 
 **Proposed 2026-10-05 (from the first DXF board model):**

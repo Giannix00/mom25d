@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`Solver(method="auto")`, the default, now takes the FFT solver for large models** (decision 50): above 7000 unknowns or when a dense Z does not
+  fit in memory, where it took the H-matrix. Up to 14x faster per frequency and usually less memory; S differs by up to about 2e-4.
+  The H-matrix stays for meshes with very uneven cells (the FFT would run out of memory) and without numba. Boxes and full-wave vias: dense as before.
+  To keep the old choice: `method="hmatrix"`.
 - **New: adaptive frequency sweep** `sweep(freqs, adaptive=True)` (decision 46), any solver method: solves a few of the frequencies, fits a rational
   function through S and stops when it predicts new points to 1e-3 (or `adaptive=<error>`). Notch filter 12 of 191 points, coupled
   resonator 20 of 281, 4-port board 22 of 118, 60 mm line 56 of 157. `result.solved`, `result.error`; checkpoint and currents (at solved points) work.
@@ -20,7 +24,7 @@
 
 - **New (opt-in): FFT solver for large sparse layouts** (`pfft.py`, `Solver(method="pfft")`, decision 43). Far couplings on a regular
   grid by FFT, near ones exact. Generated board (N 28 100, 8 ports) at 3 / 10 / 30 GHz: 114 / 89 / 178 s and 6.8 GB, the H-matrix
-  838 / 382 / 833 s and 17.9 GB; S equal to 7e-5. Needs numba; no box. `"auto"` still picks dense or H-matrix.
+  838 / 382 / 833 s and 17.9 GB; S equal to 7e-5. Needs numba; no box.
 - **H-matrix solver: new preconditioner** (decision 43), hundreds of GMRES iterations at low frequency become about ten. Two GCPW lines
   (N 7613) at 3 GHz: 179 -> 7-9; at 30 GHz 12 -> 22. The operator is unchanged.
 - **Fix: via-to-trace coupling integrated in both directions** (decision 44), dense and H-matrix. A via loop kept a small false charge,

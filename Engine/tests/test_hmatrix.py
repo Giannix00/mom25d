@@ -73,12 +73,21 @@ def test_s_matches_dense(lumped):
     assert np.abs(Sd - Sh).max() < 2e-4
 
 
-def test_auto_method():
+def test_auto_method(monkeypatch):
+    """Dense for small models; above HMATRIX_N the FFT, but the H-matrix on very uneven meshes or without numba."""
+    from mom25d import _fast
+
     m = gcpw()
-    assert Solver(m, Substrate(ER, H), verbose=False).method == "dense"
-    old = Solver.HMATRIX_N
-    try:
-        Solver.HMATRIX_N = 100
-        assert Solver(m, Substrate(ER, H), verbose=False).method == "hmatrix"
-    finally:
-        Solver.HMATRIX_N = old
+
+    def pick():
+        return Solver(m, Substrate(ER, H), verbose=False).method
+
+    assert pick() == "dense"
+    monkeypatch.setattr(Solver, "HMATRIX_N", 100)
+    monkeypatch.setattr(Solver, "AUTO_NEAR", 1.0)
+    assert pick() == ("pfft" if _fast.ENABLED else "hmatrix")
+    monkeypatch.setattr(Solver, "AUTO_NEAR", 0.0)
+    assert pick() == "hmatrix"
+    monkeypatch.setattr(Solver, "AUTO_NEAR", 1.0)
+    monkeypatch.setattr(_fast, "ENABLED", False)
+    assert pick() == "hmatrix"

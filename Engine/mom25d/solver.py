@@ -910,9 +910,10 @@ class Solver:
                     of each port (recommended); or a sequence of fixed
                     per-port reference impedances.
         method    : "dense" (Z + LU), "hmatrix" (compressed Z + GMRES,
-                    hmatrix.py), "pfft" (far couplings by FFT, pfft.py;
-                    opt-in) or "auto": hmatrix above HMATRIX_N unknowns
-                    or when a dense Z would not fit in memory.
+                    hmatrix.py), "pfft" (far couplings by FFT, pfft.py)
+                    or "auto": dense up to HMATRIX_N unknowns while a dense
+                    Z fits in memory, else pfft; hmatrix without numba or
+                    on meshes too uneven for one grid (AUTO_NEAR).
         v_weight  : weight of the line voltage in the wave fit (fit_waves;
                     default VOLTAGE_WEIGHT = 1). 0 fits the feed currents
                     only: use it when some port's line voltage is not valid
@@ -1036,10 +1037,7 @@ class Solver:
         if method not in ("auto", "dense", "hmatrix", "pfft"):
             raise ValueError("method must be 'auto', 'dense', 'hmatrix' or 'pfft'")
         if method == "auto":
-            from .freqinterp import _available_memory
-
-            n = mesh.n_unknowns
-            method = "hmatrix" if (n > self.HMATRIX_N or 3 * 16 * n * n > 0.6 * _available_memory()) else "dense"
+            method = self._auto_method(mesh)
         self.method = method
         self._hop = None
         self.z0_fixed = None if z0 is None else np.asarray(z0, float)
@@ -1065,6 +1063,20 @@ class Solver:
                    port.ground.key(hp) if port.ground is not None else None, port.z0_from)
             self.groups.setdefault(key, []).append(p)
         self._pair_ports(pairs)
+
+    @classmethod
+    def _auto_method(cls, mesh):
+        from . import _fast
+        from .freqinterp import _available_memory
+
+        n = mesh.n_unknowns
+        if n <= cls.HMATRIX_N and 3 * 16 * n * n <= 0.6 * _available_memory():
+            return "dense"
+        if not _fast.ENABLED:
+            return "hmatrix"
+        from .pfft import near_share
+
+        return "pfft" if near_share(mesh) <= cls.AUTO_NEAR else "hmatrix"
 
     def _pair_ports(self, pairs):
         """self.pairs from port names or indices; the ports of a pair form a differential (first port) and a common group."""
@@ -1252,7 +1264,8 @@ class Solver:
         return np.stack(cols, 1)
 
     OPEN = 1e12  # ohm: an unloaded lumped gap
-    HMATRIX_N = 7000  # "auto": compressed solver above this many unknowns
+    HMATRIX_N = 7000  # "auto": FFT or H-matrix solver above this many unknowns
+    AUTO_NEAR = 0.15  # "auto": H-matrix instead of FFT when more than this share of the triangle pairs is near on the FFT's grid
 
     def lumped_impedance(self, freq):
         """D: (n_lumped x n_lumped) impedance of the components across the
