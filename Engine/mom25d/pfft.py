@@ -11,7 +11,10 @@ exactly no charge, whatever the error of K. With the charge corrected per RWG pa
 (two GCPW lines: |dS| 5e-4 at 3 GHz, 4e-2 at 0.3 GHz and 400+ iterations). Vias need no dense rows: they act through their
 pad charges in div. Frills, apertures, preconditioner and GMRES are HOperator's.
 
-Not covered: thick-metal side walls (their halves lie on two levels), triangles much larger than the grid stencil.
+Side walls of thick metal (decision 30) have their halves on two levels: each half is a grid source of its own. Their
+vertical currents couple through a sparse matrix, added after the grid part is taken out of the near pairs (decision 45).
+
+Not covered: triangles much larger than the grid stencil.
 """
 
 import time
@@ -92,8 +95,6 @@ class PFFTOperator(HOperator):
     def __init__(self, solver, pitch=None, order=None, near=None, leaf=24, workers=8, **kw):
         if not _fast.ENABLED:
             raise NotImplementedError("the pre-corrected FFT operator needs numba")
-        if getattr(solver.mesh, "n_walls", 0):
-            raise NotImplementedError("pre-corrected FFT: no thick-metal side walls")
         if not self.PREC_CHARGE:
             raise ValueError("the pre-corrected FFT operator needs PREC_CHARGE")
         self.S, m = order or self.ORDER, solver.mesh
@@ -106,6 +107,9 @@ class PFFTOperator(HOperator):
         off = max(np.linalg.norm(m.edge_mid - m.centroid[t], axis=1).max() for t in (m.tp, m.tm))
         self.rleaf = self.rnear + 2 * off
         super().__init__(solver, leaf=leaf, **kw)
+        # The walls' vertical part reaches farther than the near pairs (WALL_CUTOFF), so it must not enter `near`,
+        # whose every entry gets the grid value subtracted.
+        self.walls, self.geom.walls = self.geom.walls, None
         self._grid_setup()
 
     def _split(self, root, eta, far, near):
@@ -164,8 +168,19 @@ class PFFTOperator(HOperator):
         c = np.r_[self.bpos[:, :2], m.centroid]
         self.o = c.min(0) - S * self.h
         self.shape = tuple(int(k) for k in np.floor((c.max(0) - self.o) / self.h) + S + 1)
-        self.blev, self.tlev = np.asarray(self.blayer, np.int64), np.asarray(m.tri_layer, np.int64)
-        self.WA, self.oA, self.PA = self._project(self.bpos[:, :2], self.pts, self.u6.transpose(0, 2, 1), self.blev)
+        self.tlev = np.asarray(m.tri_layer, np.int64)
+        # current sources: every basis; of a side wall the half on its first level, the other halves follow as extras
+        w = np.nonzero(self.wall)[0]
+        u, nb = self.u6.transpose(0, 2, 1).copy(), self.nb
+        u2 = u[w]
+        u[w, :, 3:], u2[:, :, :3] = 0, 0
+        self.blev = np.r_[self.hlayer[:, 0], self.hlayer[w, 1]].astype(np.int64)
+        self.WA, self.oA, self.PA = self._project(np.r_[self.bpos[:, :2], self.bpos[w, :2]], np.r_[self.pts, self.pts[w]],
+                                                  np.r_[u, u2], self.blev)
+        self.Rw = None
+        if w.size:
+            self.Rw = sp.csr_matrix((np.ones(nb + w.size), (np.arange(nb + w.size), np.r_[np.arange(nb), w])))
+            self.PA = (self.PA @ self.Rw).tocsr()
         self.WV, self.oV, self.PV = self._project(m.centroid, g.mpts, g.mw[:, None, :], self.tlev)
         self.PAT, self.PVT, self.divT = self.PA.T.tocsr(), self.PV.T.tocsr(), self.div.T.tocsr()
         self.fshape = tuple(sfft.next_fast_len(2 * k - 1) for k in self.shape)
@@ -176,6 +191,26 @@ class PFFTOperator(HOperator):
         assert self.Kc.nnz == ind.size
         self.Kc.sort_indices()
         super()._charge_done(sp.csr_matrix((np.where(self._keep, self.Kc.data, 0), ind, ptr), shape=K.shape), inv_jwe)
+
+    def _wall_matrix(self, omega, zs):
+        """Vertical-current part of the side walls, as in HOperator.assemble."""
+        W, n = self.walls, self.nb
+        M = sp.csr_matrix((1j * omega * W["L"], (W["rows"], W["cols"])), shape=(n, n))
+        if np.any(zs):
+            z = (zs[W["idx"]] if np.ndim(zs) else zs) * W["hl"]
+            M = M + sp.csr_matrix((z, (W["idx"], W["idx"])), shape=(n, n))
+        return (0.5 * (M + M.T)).tocsr()
+
+    def _wall_pairs(self, near):
+        """Near pairs with an extra wall half on either side, as a zero matrix over the grid sources."""
+        R, nb = self.Rw, self.nb
+        P = sp.csr_matrix((np.ones(near.nnz, np.float32), near.indices, near.indptr), shape=near.shape)
+        top = P @ R[nb:].T  # basis x extra half
+        low = R[nb:] @ P
+        E = sp.bmat([[None, top], [low, low @ R[nb:].T]], format="csr").astype(complex)
+        E.data[:] = 0
+        E.sort_indices()
+        return E
 
     def assemble(self, greens, zs=0.0, zs_via=None):
         super().assemble(greens, zs, zs_via)  # near: exact magnetic part; Kc: exact charge part
@@ -200,10 +235,16 @@ class PFFTOperator(HOperator):
             c[:, :, ix[:, None], iy[None, :]] = T[:, :, jx[:, None], jy[None, :]]
             return sfft.fft2(c, workers=self.workers)
         self.GA, self.GV = jwmu * spec(TA), spec(TV)
-        self.near_full = self.near.copy()  # for the preconditioner
-        for M, org, lev, W, T, k in ((self.near, self.oA, self.blev, self.WA, TA, jwmu),
-                                     (self.Kc, self.oV, self.tlev, self.WV, TV, 1 + 0j)):
+        Zw = None if self.walls is None else self._wall_matrix(omega, zs)
+        self.near_full = self.near.copy() if Zw is None else self.near + Zw  # for the preconditioner
+        jobs = [(self.near, self.oA, self.blev, self.WA, TA, jwmu), (self.Kc, self.oV, self.tlev, self.WV, TV, 1 + 0j)]
+        if Zw is not None:
+            E = self._wall_pairs(self.near)
+            jobs.append((E, self.oA, self.blev, self.WA, TA, jwmu))
+        for M, org, lev, W, T, k in jobs:
             _subtract(M.indptr.astype(np.int64), M.indices.astype(np.int64), M.data, org, lev, W, T, k)
+        if Zw is not None:
+            self.near = (self.near + self.Rw.T @ E @ self.Rw + Zw).tocsr()
         self.Zxb = sp.csr_matrix(self.Zxb)
         self.stats.update(t_far=time.time() - t0, far_entries=self.GA.size + self.GV.size + self.Kc.nnz)
         return self
@@ -219,15 +260,19 @@ class PFFTOperator(HOperator):
         return self._prec
 
     def _grid(self, P, PT, G, x):
+        """PT G P x, x (n,) or (n, k): the grid part of a product."""
         nl, (nx, ny) = self.nl, self.shape
-        f = sfft.fft2((P @ x).reshape(-1, nl, nx, ny), s=self.fshape, workers=self.workers)
+        k = x.shape[1:]
+        f = np.ascontiguousarray((P @ x).T).reshape(-1, nl, nx, ny)
+        f = sfft.fft2(f, s=self.fshape, workers=self.workers)
         f = f * G[0, 0] if nl == 1 else np.einsum("ijxy,cjxy->cixy", G, f)
-        return PT @ sfft.ifft2(f, workers=self.workers, overwrite_x=True)[..., :nx, :ny].ravel()
+        f = sfft.ifft2(f, workers=self.workers, overwrite_x=True)[..., :nx, :ny]
+        return PT @ f.reshape(k + (-1,)).T
 
     def matvec(self, x):
         y = super().matvec(x)  # magnetic correction, vias' own impedance, frills, apertures
         y[:self.nb] += self._grid(self.PA, self.PAT, self.GA, x[:self.nb])
         n = self.div.shape[1]
         q = self.div @ x[:n]
-        y[:n] += self.inv_jwe * (self.divT @ (self.Kc @ q + self._grid(self.PV, self.PVT, self.GV, q)))
+        y[:n] += self.inv_jwe * (self.divT @ (_fast.csr_dot(self.Kc, q) + self._grid(self.PV, self.PVT, self.GV, q)))
         return y

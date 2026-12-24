@@ -2,9 +2,25 @@
 
 ## Unreleased
 
+- **New: adaptive frequency sweep** `sweep(freqs, adaptive=True)` (decision 46), any solver method: solves a few of the frequencies, fits a rational
+  function through S and stops when it predicts new points to 1e-3 (or `adaptive=<error>`). Notch filter 12 of 191 points, coupled
+  resonator 20 of 281, 4-port board 22 of 118, 60 mm line 56 of 157. `result.solved`, `result.error`; checkpoint and currents (at solved points) work.
+- **New: differential and common-mode ports** for coupled feed pairs, `Solver(mesh, stack, pairs=[("1", "3"), ("2", "4")])` (decision 49): Z0 and gamma of
+  both modes, mode S-parameters in `result.S`, `result.mixed_mode()`, single-ended S as before in `renormalize()` and Touchstone files.
+  Until now closely coupled feeds gave wrong S without a warning other than the fit residual.
+- **New: port data smooth over frequency** `sweep(freqs, smooth_ports=True)` (decision 47; always on in adaptive sweeps). Removes spikes
+  in S where nearly all power is reflected: resonator at 6.4 GHz, |S11| 1.020 -> 0.997. An ordinary sweep is unchanged.
+- **H-matrix and FFT solvers: all ports solved together** (block GMRES, decision 48). Board with N 28 100 and 8 ports at 3 / 10 / 30 GHz: solve
+  23 / 25 / 71 s -> 17 / 11 / 26 s, iterations 13-17 / 13-17 / 44 -> 9-12 / 9-10 / 21. Same results.
+- **Port voltages about 3x faster** on large models, all methods (distance-dependent integration): S changes by up to 2.5e-5 at 0.1 GHz,
+  5e-6 at 30 GHz.
+- Fixed: a checkpoint of a sweep with lumped `values=` was never recognised by a later process.
+- **FFT solver: thick metal** (`Layout.add_thickness` with `Solver(method="pfft")`, decision 45). Thick microstrip, S against dense: 3e-5 at
+  0.1 GHz, 1e-6 at 8 GHz.
+
 - **New (opt-in): FFT solver for large sparse layouts** (`pfft.py`, `Solver(method="pfft")`, decision 43). Far couplings on a regular
   grid by FFT, near ones exact. Generated board (N 28 100, 8 ports) at 3 / 10 / 30 GHz: 114 / 89 / 178 s and 6.8 GB, the H-matrix
-  838 / 382 / 833 s and 17.9 GB; S equal to 7e-5. Needs numba; no thick metal, no box. `"auto"` still picks dense or H-matrix.
+  838 / 382 / 833 s and 17.9 GB; S equal to 7e-5. Needs numba; no box. `"auto"` still picks dense or H-matrix.
 - **H-matrix solver: new preconditioner** (decision 43), hundreds of GMRES iterations at low frequency become about ten. Two GCPW lines
   (N 7613) at 3 GHz: 179 -> 7-9; at 30 GHz 12 -> 22. The operator is unchanged.
 - **Fix: via-to-trace coupling integrated in both directions** (decision 44), dense and H-matrix. A via loop kept a small false charge,

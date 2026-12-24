@@ -405,3 +405,26 @@ if ENABLED:
                         for j in range(3):
                             vals[p, i, s, j] += sg * (jwmu * cA[t, i] * cA[s, j] * IA[i, j]
                                                       + inv_jwe * cV[t, i] * cV[s, j] * IV)
+
+
+if ENABLED:
+    @nb.njit(parallel=True, cache=True)
+    def _csr_block(indptr, indices, data, X, Y):
+        k = X.shape[1]
+        for i in nb.prange(indptr.size - 1):
+            acc = np.zeros(k, np.complex128)
+            for p in range(indptr[i], indptr[i + 1]):
+                v, j = data[p], indices[p]
+                for c in range(k):
+                    acc[c] += v * X[j, c]
+            Y[i] = acc
+
+
+def csr_dot(A, x):
+    """A @ x for a complex csr matrix; several columns at once run in parallel over the rows (8 columns cost little more than
+    one with scipy, which works on one thread)."""
+    if not ENABLED or x.ndim == 1 or x.shape[1] == 1 or A.format != "csr":
+        return A @ x
+    Y = np.empty((A.shape[0], x.shape[1]), complex)
+    _csr_block(A.indptr, A.indices, A.data.astype(complex, copy=False), np.ascontiguousarray(x, dtype=complex), Y)
+    return Y

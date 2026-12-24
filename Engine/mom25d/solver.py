@@ -2,6 +2,7 @@
 
 import time
 import warnings
+import zlib
 from dataclasses import dataclass
 
 import numpy as np
@@ -698,6 +699,33 @@ class PortModel:
 VOLTAGE_WEIGHT = 1.0
 
 
+def _resample(s, t, y):
+    """Samples y (Nt, k) at t, polynomial of the lowest degree that follows a standing wave there, at s."""
+    n = min(len(t) - 1, 5)
+    c, w = 0.5 * (t[0] + t[-1]), 0.5 * (t[-1] - t[0])
+    return np.vander((s - c) / w, n + 1) @ np.linalg.lstsq(np.vander((t - c) / w, n + 1), y, rcond=None)[0]
+
+
+def _wave_residual(g, s_list, I_list, V_list, v_weight=VOLTAGE_WEIGHT, z0=None):
+    """[(A, B), ...], Z0 and squared relative residual of the samples for a given gamma (and Z0: None fits it)."""
+    Inrm = sum(np.sum(np.abs(I) ** 2) for I in I_list)
+    Vnrm = sum(np.sum(np.abs(V) ** 2) for V in V_list)
+    coefs, res, U_all, V_all = [], 0.0, [], []
+    for s, I, V in zip(s_list, I_list, V_list):
+        ep, em = np.exp(g * s), np.exp(-g * s)
+        M = np.stack([ep, em], 1)
+        c, *_ = np.linalg.lstsq(M, I, rcond=None)
+        coefs.append(c)
+        res += np.sum(np.abs(M @ c - I) ** 2) / Inrm
+        U_all.append(c[0] * ep - c[1] * em)
+        V_all.append(V)
+    U, V = np.concatenate(U_all), np.concatenate(V_all)
+    if z0 is None:
+        z0 = np.vdot(U, V) / np.vdot(U, U)
+    res += v_weight * np.sum(np.abs(V - z0 * U) ** 2) / Vnrm
+    return coefs, z0, res
+
+
 def fit_waves(s_list, I_list, V_list, gamma0, lossless=False, v_weight=VOLTAGE_WEIGHT,
               bounds=(0.7, 1.3)):
     """Fit transmission-line waves to sampled currents and voltages.
@@ -716,23 +744,9 @@ def fit_waves(s_list, I_list, V_list, gamma0, lossless=False, v_weight=VOLTAGE_W
     Returns gamma, Z0, [(A, B), ...], relative residual.
     """
     scale = abs(gamma0.imag)
-    Inrm = sum(np.sum(np.abs(I) ** 2) for I in I_list)
-    Vnrm = sum(np.sum(np.abs(V) ** 2) for V in V_list)
 
     def solve(g):
-        coefs, res, U_all, V_all = [], 0.0, [], []
-        for s, I, V in zip(s_list, I_list, V_list):
-            ep, em = np.exp(g * s), np.exp(-g * s)
-            M = np.stack([ep, em], 1)
-            c, *_ = np.linalg.lstsq(M, I, rcond=None)
-            coefs.append(c)
-            res += np.sum(np.abs(M @ c - I) ** 2) / Inrm
-            U_all.append(c[0] * ep - c[1] * em)
-            V_all.append(V)
-        U, V = np.concatenate(U_all), np.concatenate(V_all)
-        z0 = np.vdot(U, V) / np.vdot(U, U)
-        res += v_weight * np.sum(np.abs(V - z0 * U) ** 2) / Vnrm
-        return coefs, z0, res
+        return _wave_residual(g, s_list, I_list, V_list, v_weight)
 
     if lossless:
         lo, hi = bounds
@@ -764,13 +778,21 @@ class SweepResult:
     port_names: list
     currents: list = None  # per frequency: (Nb, P) RWG coefficients
     waves: np.ndarray = None  # (F,P,P) incident current-wave amplitudes A
+    samples: tuple = None  # raw port data: ([(I, V) (F,Ns,P) per feed port], internal-port currents (F,Ni,P))
+    solved: np.ndarray = None  # adaptive sweep: (F,) True where the frequency was solved, not interpolated
+    error: float = None  # adaptive sweep: |S| error of the last prediction (checked by solving that frequency)
+    pairs: list = ()  # coupled feed pairs (p, q): in S, z0, gamma, z0_line and waves, p is the pair's differential mode
+    #                   (V = Vp - Vq, I = (Ip - Iq) / 2) and q its common mode (V = (Vp + Vq) / 2, I = Ip + Iq)
 
     def matched_currents(self, fi, port):
         """RWG coefficients at frequency index fi for a unit incident current
         wave on `port` with all other ports terminated in their line
-        impedance (a superposition of the delta-gap solutions)."""
+        impedance (a superposition of the delta-gap solutions). For a coupled
+        pair (`pairs`) `port` is one of its modes."""
         if self.currents is None:
             raise ValueError("run sweep(..., keep_currents=True)")
+        if self.currents[fi] is None:
+            raise ValueError("frequency interpolated by the adaptive sweep (see `solved`): no currents")
         e = np.zeros(self.waves.shape[1])
         e[port] = 1.0
         return self.currents[fi] @ np.linalg.solve(self.waves[fi], e)
@@ -780,14 +802,38 @@ class SweepResult:
         k0 = 2 * np.pi * self.freqs / C0
         return (self.gamma.imag / k0[:, None]) ** 2
 
+    def _single_ended(self):
+        """T: mode voltages = T @ port voltages, port currents = T' @ mode currents (identity without pairs)."""
+        T = np.eye(self.S.shape[1])
+        for p, q in self.pairs:
+            T[np.ix_([p, q], [p, q])] = [[1, -1], [0.5, 0.5]]
+        return T
+
     def renormalize(self, zref=50.0):
-        """S-parameters referenced to a common real impedance zref."""
+        """S-parameters of the single ports referenced to a common real impedance zref (coupled pairs too)."""
         out = np.empty_like(self.S)
         I = np.eye(self.S.shape[1])
+        Ti = np.linalg.inv(self._single_ended())
         for f, S in enumerate(self.S):
             sq = np.diag(np.sqrt(self.z0[f]))
-            Zm = sq @ (I + S) @ np.linalg.inv(I - S) @ sq
+            Zm = Ti @ sq @ (I + S) @ np.linalg.inv(I - S) @ sq @ Ti.T
             out[f] = (Zm - zref * I) @ np.linalg.inv(Zm + zref * I)
+        return out
+
+    def mixed_mode(self, zref=50.0):
+        """Mixed-mode S: differential modes referenced to 2 zref, common modes to zref / 2, other ports to zref. Rows and
+        columns as the ports, see `pairs`; `mode_names` names them."""
+        M = np.eye(self.S.shape[1])
+        for p, q in self.pairs:
+            M[np.ix_([p, q], [p, q])] = np.array([[1, -1], [1, 1]]) / np.sqrt(2)
+        return M @ self.renormalize(zref) @ M.T
+
+    @property
+    def mode_names(self):
+        out = list(self.port_names)
+        for p, q in self.pairs:
+            ab = f"{self.port_names[p]},{self.port_names[q]}"
+            out[p], out[q] = f"diff({ab})", f"comm({ab})"
         return out
 
     def connect(self, model, pairs, z0=None, name=None):
@@ -821,10 +867,13 @@ class SweepResult:
         a50 (one per port, reference z0) at the layout ports."""
         if self.currents is None:
             raise ValueError("run sweep(..., keep_currents=True)")
+        if self.currents[fi] is None:
+            raise ValueError("frequency interpolated by the adaptive sweep (see `solved`): no currents")
         a50 = np.asarray(a50, complex)
         b50 = self.renormalize(z0)[fi] @ a50
-        V = np.sqrt(z0) * (a50 + b50)  # port voltage and current (into the layout)
-        I = (a50 - b50) / np.sqrt(z0)
+        T = self._single_ended()
+        V = T @ (np.sqrt(z0) * (a50 + b50))  # port (or mode) voltage and current into the layout
+        I = np.linalg.solve(T.T, (a50 - b50) / np.sqrt(z0))
         A = 0.5 * (I + V / self.z0[fi])  # incident current waves of the line reference
         return self.currents[fi] @ np.linalg.solve(self.waves[fi], A)
 
@@ -834,6 +883,8 @@ class SweepResult:
 
     def write_touchstone(self, path, zref=50.0):
         """Write S renormalized to zref (None: raw, referenced to line z0)."""
+        if zref is None and self.pairs:
+            raise ValueError("coupled pairs: give a reference impedance (S itself holds their modes)")
         S = self.S if zref is None else self.renormalize(zref)
         z = zref if zref is not None else float(np.mean(self.z0))
         n = S.shape[1]
@@ -850,7 +901,7 @@ class SweepResult:
 
 class Solver:
     def __init__(self, mesh, substrate, z0=None, verbose=True, method="auto", v_weight=None,
-                 z0_recip_min=None, tand_floor=None, vias="quasi-static"):
+                 z0_recip_min=None, tand_floor=None, vias="quasi-static", pairs=()):
         """mesh      : Mesh built from a Layout with ports
         substrate : Substrate (one dielectric, copper on "top") or Stackup
                     (any number of layers; every mesh layer must be one of its
@@ -885,7 +936,10 @@ class Solver:
                     depend on whether tan d is exactly 0 (decision 35): a
                     gap-port line was wrong at 0 and right at 1e-5, but the
                     via-port test turned non-passive at 1e-5 -- validate on a
-                    uniform line before relying on either."""
+                    uniform line before relying on either.
+        pairs     : [("1", "2"), ...]: ports that are the two lines of a symmetric coupled pair (parallel feeds, same width,
+                    layer and reference plane, or by index). Their waves are fitted as a differential and a common mode, each
+                    with its own gamma and Z0; a single-ended fit of coupled feeds mixes the two. See SweepResult.pairs."""
         from .layered import Stackup
 
         if vias not in ("quasi-static", "full"):
@@ -1010,6 +1064,39 @@ class Solver:
             key = (round(port.width / hp, 9), port.layer,
                    port.ground.key(hp) if port.ground is not None else None, port.z0_from)
             self.groups.setdefault(key, []).append(p)
+        self._pair_ports(pairs)
+
+    def _pair_ports(self, pairs):
+        """self.pairs from port names or indices; the ports of a pair form a differential (first port) and a common group."""
+        names = [p.name for p in self.ports]
+        self.pairs = [tuple(names.index(q) if isinstance(q, str) else int(q) for q in pq) for pq in pairs]
+        if len(set(sum(self.pairs, ()))) != 2 * len(self.pairs):
+            raise ValueError("pairs: a port may belong to one pair only")
+        key = {p: k for k, members in self.groups.items() for p in members}
+        for p, q in self.pairs:
+            a, b = self.ports[p], self.ports[q]
+            off = np.subtract(b.ref, a.ref)
+            tol = 1e-3 * a.width
+            if key[p] != key[q] or not np.allclose(a.u, b.u, atol=1e-6) or abs(off @ a.u) > tol or abs(a.s_gap - b.s_gap) > tol:
+                raise ValueError(f"ports {a.name}, {b.name}: a pair needs parallel feeds of the same width, layer, length and "
+                                 "reference plane")
+            for r in (p, q):
+                self.groups[key[r]].remove(r)
+            pitch = round(float(np.linalg.norm(off)) / a.width, 6)
+            self.groups.setdefault((key[p], pitch, "diff"), []).append(p)
+            self.groups.setdefault((key[p], pitch, "comm"), []).append(q)
+        self.groups = {k: v for k, v in self.groups.items() if v}
+
+    def _modes(self, IV):
+        """Port samples [(I, V), ...] with those of each pair replaced by its differential and common mode."""
+        out = list(IV)
+        for p, q in self.pairs:
+            (I1, V1), (I2, V2) = IV[p], IV[q]
+            s, t = self.pm[p].s, self.pm[q].s
+            if s.shape != t.shape or not np.allclose(s, t, rtol=0, atol=1e-9):  # mesh lines of the two feeds differ
+                I2, V2 = (_resample(s, t, y) for y in (I2, V2))
+            out[p], out[q] = (0.5 * (I1 - I2), V1 - V2), (I1 + I2, 0.5 * (V1 + V2))
+        return out
 
     @property
     def lossless(self):
@@ -1229,6 +1316,8 @@ class Solver:
         """Voltage between via barrel and plane at each antipad (mesh.frills)."""
         return x[self.mesh.n_basis + self.mesh.n_vias:]
 
+    LV_NEAR, LV_FAR = 5.0, 15.0  # line_voltage: closed form / 3-point / centroid limits, in triangle sizes
+
     def line_voltage(self, greens, q, pts, layer="top"):
         """Voltage to the plane below (ground or an inner plane) at in-plane
         points of a metal layer from the triangle charges q (Nt, Nexc) of
@@ -1247,15 +1336,31 @@ class Solver:
             if pr is None or getattr(pr, "zero", False):
                 continue
             V = m.verts[on]
-            qp = quad_points(V, TRI7_BARY)  # (Nt,K,2)
-            qw = TRI7_W[None, :] * m.area[on][:, None]
-            d = pts[None, :, None, :] - qp[:, None, :, :]
-            SW = pr.smooth_w(np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2))  # (Nt,M,K)
-            K0W = np.einsum("qml,ql->qm", SW, qw)
+            # like the matrix fill: closed-form 1/R near a triangle, 3-point rule farther away, centroid far away
+            size = np.sqrt(np.sum((V - np.roll(V, 1, axis=1)) ** 2, axis=-1)).max(1)
+            dist = np.linalg.norm(pts[None] - m.centroid[on][:, None], axis=-1)  # (Nt,M)
+            rel = np.sqrt(dist**2 + pr.dz**2) / size[:, None]
+            K0W = np.empty(rel.shape, complex)
+            near = rel < self.LV_NEAR
+            for sel, bary, wts in ((near, TRI7_BARY, TRI7_W), (~near & (rel < self.LV_FAR), TRI3_BARY, TRI3_W),
+                                   (rel >= self.LV_FAR, np.full((1, 3), 1 / 3), np.ones(1))):
+                t, k = np.nonzero(sel)
+                if not t.size:
+                    continue
+                d = pts[k][:, None] - np.einsum("lc,tcd->tld", bary, V)[t]  # (pairs, L, 2)
+                R = np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2)
+                W = pr.smooth_w(R)
+                if pr.cW and sel is not near:
+                    W = W + pr.cW / (4 * np.pi * np.sqrt(R * R + pr.dz**2))
+                K0W[t, k] = (W @ wts) * m.area[on][t]
             if pr.cW:
-                I0, _ = potential_integrals(V, pts, pr.dz)  # (Nt,M)
-                K0W = K0W + pr.cW * I0 / (4 * np.pi)
+                rows = np.nonzero(near.any(1))[0]
+                cols = np.nonzero(near.any(0))[0]
+                if rows.size:
+                    I0, _ = potential_integrals(V[rows], pts[cols], pr.dz)
+                    K0W[np.ix_(rows, cols)] += np.where(near[np.ix_(rows, cols)], pr.cW * I0 / (4 * np.pi), 0)
             if self.box is not None:
+                qp, qw = quad_points(V, TRI7_BARY), TRI7_W[None, :] * m.area[on][:, None]
                 K0W = K0W + np.einsum("qlm,ql->qm", greens.line_voltage_kernel(li, ls, pts, qp), qw)
             out = out + (K0W.T @ q[on]) / EPS0
         return out
@@ -1320,9 +1425,11 @@ class Solver:
         m = self.mesh
         return np.array([len(freqs), float(np.sum(freqs)), float(m.n_unknowns), float(np.sum(m.nodes)),
                          float(np.sum(m.nodes ** 2)), float(len(m.tris)),
-                         float(sum(hash(str(v)) % 1000003 for v in sorted((values or {}).items())))])
+                         float(sum(zlib.crc32(str(v).encode()) % 1000003 for v in sorted((values or {}).items())))]
+                        + [float(p) for pq in self.pairs for p in pq])
 
-    def sweep(self, freqs, keep_currents=False, interp="auto", values=None, checkpoint=None, wait_memory=None):
+    def sweep(self, freqs, keep_currents=False, interp="auto", values=None, checkpoint=None, wait_memory=None,
+              smooth_ports=False, adaptive=None, start=7, max_points=None):
         """S-parameters at freqs.
 
         interp : "auto" (default) -> interpolate Z between anchor fills
@@ -1336,10 +1443,19 @@ class Solver:
                  keep_currents every frequency is solved again).
         wait_memory : seconds to wait for enough MemAvailable before the
                  first fill (memory_estimate), then MemoryError; None takes
-                 $MOM25D_WAIT_MEMORY (default 0: warn only)."""
+                 $MOM25D_WAIT_MEMORY (default 0: warn only).
+        smooth_ports : fit gamma and Z0 of the feed lines over all frequencies together (portfit.py) instead of one
+                 by one: no spikes in S where nearly all power is reflected. Needs 6 or more frequencies.
+        adaptive : True or an error in |S| (True: 1e-3): solve only as many of the frequencies as a rational fit of S
+                 needs and interpolate the others (adaptive.py), for any solver method; port data smooth over
+                 frequency. `solved` and `error` of the result tell which and how well; currents exist at solved
+                 frequencies only. start: number of first points (or a list of frequencies), max_points: limit."""
         import os
 
         freqs = np.atleast_1d(np.asarray(freqs, float))
+        if adaptive and len(np.unique(freqs)) > 7:
+            return self._adaptive_sweep(freqs, 1e-3 if adaptive is True else float(adaptive), start, max_points, keep_currents,
+                                        values, checkpoint, wait_memory)
         self.values = dict(values or {})
         if self.box is not None and interp not in (None, "auto"):
             raise NotImplementedError("shielding box: no FreqInterp (Z is not smooth across box resonances)")
@@ -1370,7 +1486,8 @@ class Solver:
         res = np.zeros((nf, n))
         cur = []
         waves = np.zeros((nf, n, n), complex)
-        zi = np.array([ip["z_ref"] for ip in self.iports], float)
+        samples = [tuple(np.zeros((nf, len(pm.s), n), complex) for _ in "IV") for pm in self.pm]
+        gap_currents = np.zeros((nf, ni, n), complex)
         layers = list(dict.fromkeys(p.layer for p in self.ports))
         done_mask = np.zeros(nf, bool)
         key = self._checkpoint_key(freqs, self.values) if checkpoint else None
@@ -1378,9 +1495,15 @@ class Solver:
             try:
                 ck = np.load(checkpoint)
                 if ck["key"].shape == key.shape and np.allclose(ck["key"], key, rtol=1e-12, atol=0) \
-                        and ck["S"].shape == S.shape:
+                        and ck["S"].shape == S.shape and ("gap" in ck or not smooth_ports):  # older files: no port data
                     done_mask = ck["done"].astype(bool)
                     S[:], gam[:], zl[:], zr[:], res[:], waves[:] = (ck[k] for k in ("S", "gam", "zl", "zr", "res", "waves"))
+                    if "gap" in ck:
+                        gap_currents[:] = ck["gap"]
+                        for p, (I, V) in enumerate(samples):
+                            I[:], V[:] = ck[f"I{p}"], ck[f"V{p}"]
+                    else:
+                        samples = None
                     if self.verbose:
                         print(f"  checkpoint: resuming, {int(done_mask.sum())} of {nf} frequencies already done",
                               flush=True)
@@ -1426,60 +1549,186 @@ class Solver:
                 vp = self.line_voltage(gl, q, np.concatenate([self.pm[p].vpts for p in ps]), lay)
                 for p, v in zip(ps, np.split(vp, np.cumsum([len(self.pm[p].vpts) for p in ps])[:-1])):
                     phi[p] = v
-            Acoef = np.zeros((n, n), complex)
-            Bcoef = np.zeros((n, n), complex)
-            for members in self.groups.values():
-                port = self.ports[members[0]]
-                up = self.above[members[0]]
-                hp, er = self.stack.return_line(port.layer) if up else (self.stack.level_h(port.layer),
-                                                                        self.stack.eps_below(port.layer))
-                b0 = analytic.beta(port.width, hp, er, f)
-                # dielectric above the line (buried / stripline) raises eps_eff
-                # beyond the microstrip estimate: search a wider range
-                bnd = (0.7, 1.3) if not self.stack.covered(port.layer) else (0.7, 1.8)
-                s_list, I_list, V_list, keys = [], [], [], []
-                for p in members:
-                    Ip = self.pm[p].currents(x)  # (Ns, Nexc)
-                    Vp = self.pm[p].voltages(phi[p])
-                    for e in range(n):
-                        s_list.append(self.pm[p].s)
-                        I_list.append(Ip[:, e])
-                        V_list.append(Vp[:, e])
-                        keys.append((p, e))
-                gm, z0, coefs, r = fit_waves(s_list, I_list, V_list, 1e-3 * b0 + 1j * b0,
-                                             lossless=self.lossless, bounds=bnd, v_weight=self.v_weight)
-                for (p, e), (a, bb) in zip(keys, coefs):
-                    Acoef[p, e], Bcoef[p, e] = a, bb
-                for p in members:
-                    gam[fi, p], zl[fi, p], res[fi, p] = gm, z0, r
-            if ni:  # internal ports: V = Vs - z_ref I, power waves a = Vs / 2 sqrt(z), b = (V - z I) / 2 sqrt(z)
-                Ii = self.Lm[:, self.iport_index].T @ x  # (ni, n) current through each source
-                Vs = np.zeros((ni, n))
-                Vs[:, npt:] = np.eye(ni)
-                Acoef[npt:] = Vs / (2 * zi[:, None])  # current-normalized: a / sqrt(z)
-                Bcoef[npt:] = -(Vs - 2 * zi[:, None] * Ii) / (2 * zi[:, None])  # -b / sqrt(z)
-                zl[fi, npt:] = zi
-            waves[fi] = Acoef
-            SI = -Bcoef @ np.linalg.inv(Acoef)  # S for current-normalized waves
-            if npt and self.z0_fixed is None:
-                zr[fi, :npt] = self._reciprocal_z0(SI[:npt, :npt], zl[fi, :npt].real)
-                if ni:
-                    zr[fi, :npt] = self._anchor_z0(SI, zr[fi, :npt], zi)
-            elif npt:
-                zr[fi, :npt] = self.z0_fixed
-            zr[fi, npt:] = zi
-            d = np.sqrt(zr[fi])
-            S[fi] = d[:, None] * SI / d[None, :]
+            IV = self._modes([(self.pm[p].currents(x), self.pm[p].voltages(phi[p])) for p in range(npt)])  # at the sample points
+            for p in range(npt if samples else 0):
+                samples[p][0][fi], samples[p][1][fi] = IV[p]
+            if ni:
+                gap_currents[fi] = self.Lm[:, self.iport_index].T @ x  # (ni, n) current through each source
+            S[fi], zr[fi], gam[fi], zl[fi], res[fi], waves[fi] = self._extract(
+                f, IV, gap_currents[fi])
             done_mask[fi] = True
             n_new += 1
             if self.verbose:  # machine-readable progress (simulation manager ETC)
                 print(f"PROGRESS {int(done_mask.sum())}/{nf}", flush=True)
             if checkpoint:  # atomic: a kill while writing leaves the previous file
                 tmp = checkpoint + ".tmp.npz"
-                np.savez(tmp, key=key, done=done_mask, S=S, gam=gam, zl=zl, zr=zr, res=res, waves=waves)
+                raw = {f"{q}{p}": iv[k] for p, iv in enumerate(samples) for k, q in enumerate("IV")} if samples is not None else {}
+                if samples is not None:
+                    raw["gap"] = gap_currents
+                np.savez(tmp, key=key, done=done_mask, S=S, gam=gam, zl=zl, zr=zr, res=res, waves=waves, **raw)
                 os.replace(tmp, checkpoint)
-        return SweepResult(freqs, S, zr, gam, zl, res, [p.name for p in self.ports] + [ip["name"] for ip in self.iports],
-                           cur if keep_currents else None, waves)
+        out = SweepResult(freqs, S, zr, gam, zl, res, [p.name for p in self.ports] + [ip["name"] for ip in self.iports],
+                          cur if keep_currents else None, waves, None if samples is None else (samples, gap_currents), pairs=list(self.pairs))
+        return self.smooth_ports(out) if smooth_ports and nf >= 6 and npt else out
+
+    def _adaptive_sweep(self, freqs, tol, start, max_points, keep_currents, values, checkpoint, wait_memory):
+        """sweep(adaptive=tol)."""
+        import os
+        import pickle
+        from dataclasses import fields, replace
+
+        from .adaptive import adaptive
+        from .portfit import smooth_lines
+
+        f, inverse = np.unique(freqs, return_inverse=True)
+        npt, verbose, t0 = len(self.ports), self.verbose, time.time()
+        # single-frequency results by index, line data, solved indices. A restarted sweep takes the same path through
+        # the frequencies in the checkpoint without solving them again.
+        done, cache, order = {}, {}, []
+        key = self._checkpoint_key(f, values) if checkpoint else None
+        if checkpoint and os.path.exists(checkpoint):
+            with open(checkpoint, "rb") as h:
+                k, saved = pickle.load(h)
+            if np.shape(k) == key.shape and np.allclose(k, key, rtol=1e-12, atol=0) and (
+                    not keep_currents or all(r.currents for r in saved.values())):
+                done = saved
+            if verbose:
+                print(f"  checkpoint: {len(done)} solved frequencies" if done else "  checkpoint: of another sweep, not used",
+                      flush=True)
+
+        def merge(idx):
+            rs = [done[i] for i in idx]
+            out = {q.name: np.concatenate([getattr(r, q.name) for r in rs]) for q in fields(SweepResult)
+                   if isinstance(getattr(rs[0], q.name), np.ndarray)}
+            samples = [tuple(np.concatenate([r.samples[0][p][q] for r in rs]) for q in (0, 1)) for p in range(npt)]
+            return replace(rs[0], samples=(samples, np.concatenate([r.samples[1] for r in rs])), currents=None, **out)
+
+        def solve(new):
+            for i in new:
+                if i not in done:
+                    self.verbose = False
+                    try:
+                        done[i] = self.sweep([f[i]], keep_currents, None, values, wait_memory=wait_memory)
+                    finally:
+                        self.verbose = verbose
+                    if checkpoint:
+                        with open(checkpoint + ".tmp", "wb") as h:
+                            pickle.dump((key, done), h)
+                        os.replace(checkpoint + ".tmp", checkpoint)
+                order.append(i)
+                if verbose:
+                    print(f"  adaptive sweep: {f[i] / 1e9:.4f} GHz solved ({len(order)} of {len(f)}), "
+                          f"{(time.time() - t0) / 60:.1f} min", flush=True)
+            r = merge(order)
+            state[0] = r = self.smooth_ports(r, cache) if npt and len(order) >= 6 else r
+            return r.S.reshape(len(order), -1)
+
+        def report(idx, err, diff):
+            if verbose:
+                print(f"  last frequency predicted to {err:.1e}, fits agree to {diff:.1e} (target {tol:.0e})\n"
+                      f"PROGRESS {len(idx)}/{min(len(f), len(idx) + (1 if diff < tol else 3))}", flush=True)
+
+        state = [None]
+        if np.ndim(start):
+            start = [int(np.abs(f - x).argmin()) for x in np.ravel(start)]
+        Y, solved, err, ok = adaptive(f, solve, start, tol, max_points=max_points, report=report)
+        if not ok:
+            warnings.warn(f"adaptive sweep stopped at {len(order)} points before reaching {tol:g} in |S| "
+                          f"(last prediction off by {err:.1e})", RuntimeWarning, stacklevel=3)
+        r, k = state[0], np.argsort(order)
+        fs = f[np.array(order)[k]]
+
+        def spread(a):  # slowly varying port data at all frequencies
+            return np.stack([np.interp(f, fs, a[k, p]) for p in range(a.shape[1])], 1)
+        gam, zl = spread(r.gamma), spread(r.z0_line)
+        ratio = spread(r.z0 / np.abs(r.z0_line))
+        if npt and len(order) >= 6:
+            for g, members in enumerate(self.groups.values()):
+                gm, z = smooth_lines(fs, [cache[g, x] for x in fs], self.lossless, at=f)
+                gam[:, members], zl[:, members] = gm[:, None], z[:, None]
+        waves = np.full(Y.shape[:1] + r.waves.shape[1:], np.nan + 0j)
+        waves[order] = r.waves
+        cur = [done[i].currents[0] if i in done else None for i in range(len(f))] if keep_currents else None
+        out = dict(S=Y.reshape(waves.shape), z0=ratio * np.abs(zl), gamma=gam, z0_line=zl, waves=waves,
+                   fit_residual=spread(r.fit_residual), solved=solved)
+        return replace(r, freqs=freqs, currents=cur and [cur[i] for i in inverse], samples=None, error=err,
+                       **{q: v[inverse] for q, v in out.items()})
+
+    def smooth_ports(self, r, cache=None):
+        """SweepResult r (single-frequency port fits) with gamma and Z0 of the feed lines smooth over frequency (portfit.py).
+        cache: dict kept between calls that add frequencies."""
+        from dataclasses import replace
+
+        from .portfit import line_point, smooth_lines
+
+        cache = {} if cache is None else cache
+        samples, gap = r.samples
+        lines = []
+        for k, members in enumerate(self.groups.values()):
+            s_list, p0 = [self.pm[p].s for p in members], members[0]
+            for i, f in enumerate(r.freqs):
+                if (k, f) not in cache:
+                    cache[k, f] = line_point(f, r.gamma[i, p0], r.z0_line[i, p0], s_list, [samples[p][0][i] for p in members],
+                                             [samples[p][1][i] for p in members], self.v_weight)
+            lines.append(smooth_lines(r.freqs, [cache[k, f] for f in r.freqs], self.lossless))
+        new = [self._extract(f, [(I[i], V[i]) for I, V in samples], gap[i], [(g[i], z[i]) for g, z in lines])
+               for i, f in enumerate(r.freqs)]
+        S, zr, gam, zl, res, waves = (np.array(v) for v in zip(*new))
+        return replace(r, S=S, z0=zr, gamma=gam, z0_line=zl, fit_residual=res, waves=waves)
+
+    def _port_lines(self):
+        """Per port group: (member ports, function f -> (gamma0, bounds) of the line's analytic estimate)."""
+        out = []
+        for members in self.groups.values():
+            port = self.ports[members[0]]
+            hp, er = self.stack.return_line(port.layer) if self.above[members[0]] else (
+                self.stack.level_h(port.layer), self.stack.eps_below(port.layer))
+            # dielectric above the line (buried / stripline) raises eps_eff
+            # beyond the microstrip estimate: search a wider range
+            bnd = (0.7, 1.3) if not self.stack.covered(port.layer) else (0.7, 1.8)
+            out.append((members, lambda f, w=port.width, h=hp, e=er: (1e-3 + 1j) * analytic.beta(w, h, e, f), bnd))
+        return out
+
+    def _extract(self, f, samples, gap_currents, lines=None):
+        """S and line data at one frequency from the ports' samples: per port (I, V), each (Ns, Nexc).
+        lines: per port group (gamma, Z0) to use instead of fitting them at this frequency alone.
+        Returns S, z0, gamma, z0_line, fit residual, incident waves."""
+        npt, ni = len(self.ports), len(self.iports)
+        n = npt + ni
+        zi = np.array([ip["z_ref"] for ip in self.iports], float)
+        gam, zl, zr, res = np.zeros(n, complex), np.zeros(n, complex), np.zeros(n), np.zeros(n)
+        Acoef, Bcoef = np.zeros((2, n, n), complex)
+        for k, (members, est, bnd) in enumerate(self._port_lines()):
+            keys = [(p, e) for p in members for e in range(n)]
+            s_list = [self.pm[p].s for p, _ in keys]
+            I_list, V_list = ([samples[p][q][:, e] for p, e in keys] for q in (0, 1))
+            if lines is None:
+                gm, z0, coefs, r = fit_waves(s_list, I_list, V_list, est(f), lossless=self.lossless, bounds=bnd,
+                                             v_weight=self.v_weight)
+            else:
+                gm, z0 = lines[k]
+                coefs, _, r = _wave_residual(gm, s_list, I_list, V_list, self.v_weight, z0)
+                r = np.sqrt(r)
+            for (p, e), (a, bb) in zip(keys, coefs):
+                Acoef[p, e], Bcoef[p, e] = a, bb
+            for p in members:
+                gam[p], zl[p], res[p] = gm, z0, r
+        if ni:  # internal ports: V = Vs - z_ref I, power waves a = Vs / 2 sqrt(z), b = (V - z I) / 2 sqrt(z)
+            Vs = np.zeros((ni, n))
+            Vs[:, npt:] = np.eye(ni)
+            Acoef[npt:] = Vs / (2 * zi[:, None])  # current-normalized: a / sqrt(z)
+            Bcoef[npt:] = -(Vs - 2 * zi[:, None] * gap_currents) / (2 * zi[:, None])  # -b / sqrt(z)
+            zl[npt:] = zi
+        SI = -Bcoef @ np.linalg.inv(Acoef)  # S for current-normalized waves
+        if npt and self.z0_fixed is None:
+            zr[:npt] = self._reciprocal_z0(SI[:npt, :npt], zl[:npt].real)
+            if ni:
+                zr[:npt] = self._anchor_z0(SI, zr[:npt], zi)
+        elif npt:
+            zr[:npt] = self.z0_fixed
+        zr[npt:] = zi
+        d = np.sqrt(zr)
+        return d[:, None] * SI / d[None, :], zr, gam, zl, res, Acoef
 
     def _anchor_z0(self, SI, zfeed, zi, prior=1e-4):
         """Feed reference impedances refined by reciprocity with the internal

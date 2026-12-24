@@ -104,6 +104,9 @@ Bare module names are in `Engine/mom25d/`.
 | `Engine/tests/test_dxf.py` | synthetic DXF (header cm, data mm): bulge arc area, keyhole -> interior ring, signal/ground split, outline seam (~3 s) |
 | `box.py` | shielding box: `BoxTable` (smooth part of the periodic kernel), `BoxedGreens` (wraps the open kernels; via TEM and image terms, line voltage), `add_box_terms` (fill, with `_fast.box_vals`) |
 | `leakage.py` + `templates/leakage.html` | parallel-plate cavity leakage: `cavity_leakage` (per closed section: TEM power per via P_a = 1/2 Re(I_a* Z_TEM I), total, angular pattern, cavity voltage map), `leakage_case` / `leakage_view` (self-contained dark page: map + per-via table + polar + power budget). Lossless transition without stitching: cavity 93-97 % of 1-|S|^2 (rest = top radiation); resolution ~0.1 % P_inc per via (J0(ka) self term). Model: `Models/plane_transition/analysis/leakage_map.py` |
+| `adaptive.py` | `adaptive`, `RationalFit`: adaptive frequency sweep (`sweep(adaptive=True)`, decision 46); tests `Engine/tests/test_adaptive.py` |
+| `portfit.py` | line data of the ports smooth over frequency (`sweep(smooth_ports=True)`, decision 47) |
+| `blockgmres.py` | block GMRES of the H-matrix / FFT solvers (decision 48) |
 | `pfft.py` | `PFFTOperator`: far couplings by FFT, charges per triangle (`Solver(method="pfft")`, decision 43); tests `Engine/tests/test_pfft.py` |
 | `rfpcb/` (+ `Engine/docs/rfpcb.md`, `tests/test_rfpcb.py`) | board workflow on top of the solver: `board.json` config, DXF reader (painting rule, PORTS / GAP_PORTS lines, outlines, drill spans), stack-up, line sections cut at the port lines with nearest-RF ground ownership, merged groups and a complete model, gap / pad / shared-pad / GCPW-feed ports, optional inner plane with DXF voids, quasi-static circuit cascade, N-port de-embedding + part insertion, H-matrix complete model (saves port waves), viewers, simulation-manager submission; CLI `python -m mom25d.rfpcb board.json check|circuit|sections|complete|submit` |
 | `fields.py` | derived fields on display grids: `plane_currents` (image + via-driven + parallel-plate plane currents), `efield` (E on any height), `current_at_quad`, `Grid` |
@@ -863,6 +866,54 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     via kept a false charge / omega. Found because FFT (consistent by construction) and dense differed. Averaged: |dS| FFT - dense at
     9 GHz 2.9e-4 -> 1.5e-6.
 
+45. **Thick metal in the FFT operator** (2026-12-24). A side-wall basis (decision 30) has its halves on two levels, so each half is a grid
+    source of its own (`Rw` maps bases to sources); charges were per triangle already. Twin triangles share their stencil, so the
+    grid error of the two sheets cancels in their difference.
+    - Trap: the walls' vertical coupling reaches 40 copper thicknesses, possibly farther than the near pairs. Every entry of `near`
+      gets the grid value subtracted, so it is kept apart and added afterwards (test at t = 0.1 mm: reach 4 mm, near 1.6 mm).
+    - Thick microstrip (N 2688, 35 um), |dS| against dense at 0.1 / 0.3 / 1 / 3 / 8 / 30 GHz: FFT 2.7e-5 / 2.0e-5 / 6.5e-6 / 1.1e-6 / 1.1e-6 /
+      5.9e-4, H-matrix 1.4e-3 / 3.1e-4 / 7.7e-5 / 8.3e-6 / 6.1e-6 / 4.9e-4; 16 iterations at 30 GHz.
+
+46. **Adaptive frequency sweep** (2026-12-24, `adaptive.py`, `sweep(adaptive=)`). Set-valued AAA fit of all S entries (common poles, S(-f) = S(f)*).
+    Next point: where two successive fits differ most, once they agree the middle of the widest gap. Ends after two predictions in a row
+    better than tol. Only requested frequencies are solved.
+    - Fit tolerance 3e-5, close to the solver's noise, not 0.1 tol: at tol 1e-2 a resonance with Q ~ 100 between the points was fitted away in 2
+      of 10 trials (|dS| 0.12). At tol 1e-3: 34 trials on four models (4-13 start points), worst rational-fit error 1.2e-3.
+      Port data fitted to fewer points add their own difference: 1-7e-3 in |S|, largest at the band edges (against all points solved). That is
+      inside the port fit's own uncertainty: on a stub line, single-frequency and smooth fits of the same solutions differ by 0.5-1.3e-2.
+    - Printed bandpass filter, thick copper, N 5196, 18-40 GHz: 24 of 89 points, |dS| <= 3.0e-3 (median 4e-4) against dense at every point with
+      smooth ports; 2.1 min (FFT) against 12.2 min (dense with interpolated Z). With coplanar ground and 202 vias (N 10 069): 27 of 281 points in
+      5.9 min; 7 points solved dense on the same mesh with single-frequency port fits: |dS| <= 5.0e-3. Board of N 28 100, 8 ports, 1-30 GHz: 27 of
+      117 points in 16.5 min, 6.8 GB.
+    - It needs S to be smooth: with single-frequency port fits the 60 mm line took 141 of 157 points, with decision 47 56.
+    - Delay costs points: about two per cycle of the round trip through the longest path (60 mm line, 1-40 GHz: 27 cycles, 55 points).
+    - A restarted sweep replays the same path from the checkpoint.
+47. **Port data over all frequencies** (2026-12-24, `portfit.py`, `sweep(smooth_ports=True)`). gamma and Z0 of a feed are fitted per frequency from
+    V and I. Where the standing waves of all excitations are alike (nearly total reflection) that is ill-conditioned: resonator at 6.4 GHz
+    eps_eff 3.16 and 2.65 at neighbouring points instead of 2.90, |S11| 1.02. gamma / k0 and ln Z0 are now 6-term functions of f
+    (Chebyshev-like + f^-1/2), weighted with the Hessian of each frequency's residual plus a floor of 1e-3; Huber weights; S again from the
+    currents with these lines. Changes elsewhere: 2e-4 to 1.7e-3 median. Off for ordinary sweeps (results would change).
+    - Band edges are the weak spot: 4-port board, first point (1 GHz, 5 mm feeds) |dS| 7e-3, largest singular value 1.001.
+48. **Block GMRES** (2026-12-24, `blockgmres.py`): all ports (up to `BLOCK` = 16) in one Krylov space, left preconditioned, restart until the true
+    residual is below rtol. Fewer steps (30 GHz: 44 -> 21) and cheaper ones: 8 vectors cost 2x (near products, numba) to 4x (LU) one vector.
+    - A wider preconditioner does not pay at 30 GHz (N 28 100): reach 1.5 / 2 / 2.5 / 3 / 4 cells: 25 / 21 / 22 / 19 / 17 steps, but 30.3 / 29.6 /
+      31.9 / 33.5 / 37.2 s in total. Kept at 2. The solve is now about a third of a frequency point.
+    - Port voltages (`line_voltage`) use closed form / 3-point / centroid integrals by distance (`LV_NEAR`, `LV_FAR` = 5, 15 triangle sizes)
+      instead of closed form + 7 points everywhere: 8.6 -> 3.0 s, |dS| <= 2.5e-5 (0.1 GHz), 5e-6 at 30 GHz. With 3 / 10 sizes: 1e-3 at 0.1 GHz.
+    - Time per frequency after all of this (thin copper, 8 threads, no Z interpolation), dense / H-matrix / FFT: N 3720 3.7 / 7.3 / 3.7 s; N 4949
+      7.2 / 10.2 / 4.7 s; N 7613 16.5 / 16.0 / 6.0 s, |dS| <= 1e-4. The FFT beats the H-matrix at every size and dense from N ~ 4000 (small
+      models with many frequencies: dense with interpolated Z stays faster). N 58 062, thick copper, 3 / 10 / 30 GHz: 228 / 185 / 287 s before,
+      182 / 113 / 127 s now.
+
+49. **Differential and common-mode ports** (2026-12-24, `Solver(pairs=[("1", "3"), ...])`, tests `test_pairs.py`). The two feeds of a symmetric coupled
+    pair carry two modes with different gamma; a single-ended fit per feed mixes them (residual 6e-2). The port samples are combined into
+    V = V1 - V2, I = (I1 - I2) / 2 and V = (V1 + V2) / 2, I = I1 + I2 (power is kept, so reciprocity fixes Z0 as before) and each mode is a port group
+    of its own; everything after that (smooth ports, adaptive sweep, currents) is unchanged. `S`, `z0`, `gamma` are then those of the modes;
+    `renormalize`, Touchstone files, `connect` and `wave_currents` stay single-ended, `mixed_mode()` gives mixed-mode S.
+    - 0.5 mm lines 0.15 mm apart on 0.254 mm: Zdiff / Zcomm against a 2-D static solution +2.0 / +0.8 % (edge cell 0.05 mm), +0.7 / +0.3 % (0.015 mm;
+      single line +1.1 / +0.4 %), eps_eff within 0.6 %; residual 5e-4 / 3e-3, mode conversion 3e-6.
+    - Without `pairs` S (50 ohm) of that 8 mm line is wrong by 0.05 at 2 GHz to 0.31 at 20 GHz, near-end crosstalk by up to 26 dB.
+
 ## Validation baseline (keep these numbers when changing things)
 
 - εr=1 slab vs images: < 1e-6 (relative to 1/4πR), 1–30 GHz.
@@ -971,7 +1022,7 @@ reference cases (e.g. coupled lines) before trusting new features.
   SweepResult.connect / Network; (4) board-level plane cavity / edge /
   PI effects with a cavity model, coarse openEMS or an SI/PI tool.
   Gaps at 31 GHz: quasi-static via barrel (k1 h ~ 0.3 per 0.254 mm layer
-  OK, long through-vias not), solid planes only, no differential ports,
+  OK, long through-vias not), solid planes only, differential ports for symmetric pairs only (decision 49),
   no board edges (infinite planes), manual window stitching (could be
   automated: nets -> windows -> cascade). Validate one window per
   structure type vs openEMS with mesh convergence.
@@ -979,10 +1030,8 @@ reference cases (e.g. coupled lines) before trusting new features.
 ## Open items / next steps
 
 **From 2026-12-23 (FFT solver, decision 43):**
-- **To do: thick metal in the FFT solver** (`method="pfft"` with `Layout.add_thickness`, decision 30; today it raises an error). A side-wall
-  basis has its two halves on two levels: project each half on its own level's grid (the charge part is per triangle and already
-  allows it), keep the walls' vertical currents as the sparse near term they are. Test: thick GCPW, FFT == dense, as `test_thick.py`.
-- 30 GHz iterations (about 45 per port), all ports solved together, `method="auto"` choosing the FFT.
+- ~~Thick metal in the FFT solver~~ done 2026-12-24 (decision 45).
+- `method="auto"` choosing the FFT. (30 GHz iterations and ports solved together: decision 48.)
 
 **From 2026-10-14 (internal ports / aperture models, decision 35):**
 - Root cause of the tan d = 0 internal-port error (kernel path for real-axis poles near the gap).
@@ -1025,8 +1074,8 @@ reference cases (e.g. coupled lines) before trusting new features.
 2. ~~Faster fill with numba~~ done 2026-10-04 (decision 26: 7-9x, same
    Z); antipad blocks 8.6x (decision 22). LU now dominates dense runs
    above N ~ 5000.
-3. Differential / coupled-line (multimode) ports: one port per pair with
-   differential and common mode; today each line is a single-ended port.
+3. ~~Differential / coupled-line ports~~ done 2026-12-24 (decision 49) for
+   symmetric pairs; open: unequal lines, three or more coupled feeds.
 4. Low-frequency stabilisation (loop-star basis or Calderon-type
    preconditioner): Z cond ~1e5 at 1-3 GHz -> GMRES 150-330 its, and
    small Z errors amplified in S (decision 21 precision trap).

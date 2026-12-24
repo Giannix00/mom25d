@@ -66,6 +66,42 @@ def test_antipad_and_planes():
     assert np.abs(a - b).max() < 1e-3
 
 
+@pytest.mark.parametrize("t", [0.035, 0.1])
+def test_thick_metal(t):
+    """Side walls (decision 45): halves on two levels. At t = 0.1 mm the walls' vertical coupling reaches 4 mm, farther than the
+    near pairs: grid values must not be taken out there."""
+    from test_thick import _line
+
+    from mom25d.pfft import PFFTOperator
+
+    m, st = _line(t, "tri")
+    st.sigma, st.t = 5.8e7, t * mm
+    f = np.array([1e9, 8e9])
+    a = Solver(m, st, verbose=False, method="dense").sweep(f, interp=None).S
+    s = Solver(m, st, verbose=False, method="pfft")
+    assert np.abs(a - s.sweep(f, interp=None).S).max() < 1e-4
+    h, p, g = HOperator(s, verbose=False, tol=1e-8), PFFTOperator(s, verbose=False), s.greens(8e9)
+    x = np.random.default_rng(1).standard_normal(m.n_unknowns) + 0j
+    ya, yb = (op.assemble(g, *s._zs(8e9)).matvec(x) for op in (h, p))
+    assert np.linalg.norm(ya - yb) < 3e-5 * np.linalg.norm(ya)
+    assert np.linalg.norm((ya - yb)[m.wall]) < 3e-5 * np.linalg.norm(ya[m.wall])
+
+
+def test_thick_gcpw_with_vias():
+    """Thick copper on both sides of narrow gaps, ground vias."""
+    lay, h, y1 = Layout(), 0.254 * mm, W / 2 + 1.2 * mm
+    lay.add_rect(-mm, -W / 2, mm, W / 2)
+    lay.add_port("P1", (-mm, 0), "-x", W, 5 * mm)
+    lay.add_port("P2", (mm, 0), "+x", W, 5 * mm)
+    lay.add_pour((-6 * mm, -y1, 6 * mm, y1), 0.2 * mm, via_pitch=mm, via_drill=0.3 * mm, via_pad=0.5 * mm)
+    lay.add_thickness("top", "top_t")
+    st = Stackup([Dielectric(h, 3.66, 0.0037), Dielectric(35e-6, 1.0)], {"top": 1, "top_t": 2}, sigma=5.8e7, t=35e-6)
+    m = lay.mesh(0.3 * mm, 0.08 * mm, kind="tri")
+    assert m.n_walls and m.n_vias
+    a, b = (Solver(m, st, verbose=False, method=k).sweep([1e9, 20e9], interp=None).S for k in ("dense", "pfft"))
+    assert np.abs(a - b).max() < 3e-4
+
+
 def test_preconditioner_iterations_at_low_frequency():
     m = gcpw()
     s = Solver(m, SUB, verbose=False, method="hmatrix")
