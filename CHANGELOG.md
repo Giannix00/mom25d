@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fix: `LayeredGreens` stopped with "`y` must contain only finite values"** for two metal levels far apart in a stack with a thin layer
+  (0.25-um layer, levels more than 11.8 um apart): exp(K dz) overflowed while the closed-form coefficient was read off.
+- Leaner tables of thin stacks at low frequencies: 62 000 wavenumbers for a 14-um stack with a 0.5-um layer, before 755 000 at 10 GHz (30 s) and ten
+  times as many at 1 GHz. Same kernels to 1e-9. Tests of both: `test_thin_layers.py`.
 - **New: via ports at any solid plane** (decision 86), e.g. a top ground: `lay.add_via_port("OUT1", via)` for a via that ends on a plane declared with `add_plane`, `at=` if both ends are on planes. Before: the ground plane only.
 - **New: the hole of a via port** (decision 87): `lay.add_via_port("OUT1", via, hole=0.3e-3)` puts the capacitance between the barrel and the hole's edge in the model. Against Palace up to 30 GHz (0.2 mm barrel, 0.30 / 0.24 mm hole) the largest |dS| falls from 0.20 / 0.28 to 0.05 / 0.07 (linear), 0.03 / 0.05 with a finer mesh. Without `hole=` nothing changes.
 - **Results change: edge correction, line impedance 1-2 % lower** (decision 68), every model. The edges of the meshed copper and plane openings are moved outwards by 0.11 x their edge cell, which makes up for what the cells miss of
