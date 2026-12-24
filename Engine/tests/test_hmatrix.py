@@ -51,11 +51,11 @@ def gcpw(length=6 * mm, lumped=False):
 def test_matvec_matches_dense():
     m = gcpw()
     sub = Substrate(ER, H, 0.0037, 5.8e7)
-    sol = Solver(m, sub, verbose=False, method="hmatrix")
+    sol = Solver(m, sub, verbose=False, method="hmatrix", vias="quasi-static")
     op = HOperator(sol, verbose=False, leaf=32)
     g = sol.greens(5e9)
     op.assemble(g, sol.surface_impedance(5e9))
-    Zd = Solver(m, sub, verbose=False, method="dense").impedance(5e9)
+    Zd = Solver(m, sub, verbose=False, method="dense", vias="quasi-static").impedance(5e9)
     x = np.random.default_rng(0).standard_normal(m.n_unknowns) + 1j * np.random.default_rng(1).standard_normal(m.n_unknowns)
     assert np.linalg.norm(op.matvec(x) - Zd @ x) < 1e-4 * np.linalg.norm(Zd @ x)
     assert op.stats["far_entries"] > 0

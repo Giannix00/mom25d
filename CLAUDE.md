@@ -819,7 +819,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     now give the same S for tan d 0, 1e-5 and (within the loss) 0.004. Why it stayed hidden: the via tests were lossless,
     and fenced lines have vias in both directions (pair of fenced GCPW lines, 20 / 29 GHz: <= 0.1 dB change).
 
-41. **Full-wave vias and split barrels** (2026-12-23, `viawave.py`, `Mesh.split_barrels`; opt-in). Two separate errors
+41. **Full-wave vias and split barrels** (2026-12-23, `viawave.py`, `Mesh.split_barrels`; default since decision 53). Two separate errors
     of the default via, which partly cancel in a shunt via on eps_r 3.66 below ~5 GHz:
     - *No coupling of the vertical current to the traces* (gV used where the voltage kernel gW belongs): with a dielectric
       the inductance L = Z0 |S21| / 2w rises with frequency (20.6 / 23.5 / 25.9 um x mu0 at 3.75 / 8.25 / 12.75 GHz; openEMS
@@ -956,6 +956,20 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       5 / 1 / 30 GHz; N 12 529 (668 pieces) 6e-6 / 2.2e-5 / 3.8e-5, 18-25 s and 2.9 GB against 62-71 s and 7.2 GB dense.
     - s per frequency at 1 / 30 GHz and peak memory, full against default vias, same mesh: N 20 914 28 / 45 s, 5.3 GB against 24 / 33 s, 4.7 GB;
       N 23 895 (884 pieces) 31 / 53 s, 5.3 GB against 36 / 53 s, 4.7 GB.
+53. **Full-wave vias are the default** (2026-12-24, `Solver(vias="auto")`, `_auto_vias`; tests at the end of `test_viawave.py`). Reason: two lines
+    in one stitched pour, coupling 2-34 GHz: quasi-static vias typically 18-25 dB above openEMS and Palace from 5 to 29 GHz and not passive (power sum
+    up to 1.03), full-wave within 0.5-2 dB on average where the coupling is above -62 dB.
+    - Barrels become 4 filaments, in place on the caller's mesh (`mesh.auto_split`; `mesh.whole_vias` = vias as drawn, used by the viewers;
+      `unsplit_barrels()` for a later quasi-static Solver on the same mesh). A split made by the user is kept.
+    - One filament: vias that pass a plane without connecting to it (`split_barrels(which=)`), and via ports.
+    - Box, thick metal: quasi-static with a warning.
+    - No linear function in a segment that passes a plane without an `antipad=`: its charge sat against a hole of the barrel's own size
+      (|S11| 0.66 / 0.54 with 1 / 4 filaments at 15 GHz, openEMS 0.22, S21 phase 11-22 deg off).
+    - Transition through one plane with a 0.7 mm hole, 15 GHz (tri mesh 0.15 mm), S21 phase minus openEMS and |S11| (openEMS 0.22):
+      quasi-static +3.3 deg / 0.23, full-wave 1 filament +2.6 / 0.27, 4 filaments +5.0 / 0.30; hole not given: +0.6 / 0.28, +1.2 / 0.30, +2.5 / 0.31.
+      Palace (`ref_plane_palace.py`) is within 0.3 deg of openEMS. So the match of such a via is not better than before, |S11| up to 0.02-0.04 higher.
+    - Preconditioner (H-matrix): the cut of the via fields now also at the pads, else loops through vias keep a charge. 4 filaments, 0.5 GHz: 33 -> 8
+      iterations, 0.1 GHz 210 -> 80 (FFT 8).
 
 ## Validation baseline (keep these numbers when changing things)
 

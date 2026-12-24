@@ -127,7 +127,7 @@ def _transition(stitch):
 
 def test_via_segments_with_planes():
     m = _transition(True)
-    Solver(m, plane_stack(), verbose=False)
+    Solver(m, plane_stack(), verbose=False, vias="full")
     segs = [(g["top"], g["bottom"]) for g in m.via_segments]
     assert segs == [("top", "inner")] + [("L2", "gnd")] * 4
     assert all(g["top_tris"] is None and g["bottom_tris"] is None for g in m.via_segments[1:])
@@ -138,7 +138,7 @@ def test_via_segments_with_planes():
     lay.add_port("P1", (-1 * mm, 0), "-x", 0.5 * mm, 8 * mm)
     lay.add_via(0, 0, 0.3 * mm, 0.6 * mm, top="top", bottom="gnd", connect=("L2",))
     m = lay.mesh(0.3 * mm)
-    Solver(m, plane_stack(), verbose=False)
+    Solver(m, plane_stack(), verbose=False, vias="full")
     assert [(g["top"], g["bottom"]) for g in m.via_segments] == [("top", "L2"), ("L2", "gnd")]
 
 

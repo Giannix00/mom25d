@@ -953,18 +953,23 @@ class Mesh:
         self.tri_basis[self.tm[two], self.vm[two]] = idx[two]
         self.tri_sign[self.tm[two], self.vm[two]] = -1.0
 
-    def _vias(self, vias):
+    def _vias(self, vias, whole=None):
         """Find, for every via, the triangles inside its hole on every layer
         that has copper there (at least the mesh cell containing its centre).
-        assign_levels() then splits vias into vertical segments."""
+        assign_levels() then splits vias into vertical segments. whole: attachment of the barrel each filament belongs to
+        (split_barrels), used on a layer without copper under the filament itself."""
         self.vias = list(vias)
+        if whole is None:
+            self.whole_vias = self.vias  # as drawn; split_barrels replaces self.vias by filaments
         self.via_attach = []
-        for v in self.vias:
+        for i, v in enumerate(self.vias):
             att = {}
             for li, name in enumerate(self.layer_names):
                 t = self._attach(v, li)
                 if t.size:
                     att[name] = t
+                elif whole is not None and name in whole[i]:
+                    att[name] = whole[i][name]
             for n in v.pad_layers():
                 if n in self.layer_names and n not in att:
                     x, y = v.xy
@@ -985,32 +990,49 @@ class Mesh:
             t = t[on[t]]
         return t
 
-    def split_barrels(self, n=4):
+    def split_barrels(self, n=4, which=None):
         """Model every via as `n` parallel filaments on its barrel wall (radius drill / (2 n) each: together they have
         the inductance of the barrel), so the current may differ round the barrel. A single filament carries one
         uniform current; the real barrel under a through line also carries current down its near side and up its far
         side, which raises the coupling past the via (shunt via, 0.3 mm in a 0.56 mm line on 0.254 mm: 11 % in
-        inductance). Costs n - 1 more unknowns per segment; meant for Solver(vias="full"). n = 4 is converged on a
+        inductance). Costs n - 1 more unknowns per segment; meant for full-wave vias, and done by the Solver itself with
+        vias="auto" (n = 4, on this mesh object; whole_vias keeps the vias as drawn). n = 4 is converged on a
         fine mesh and within 8 % of it with cells as large as the drill; more filaments need cells below drill / 6.
         At an antipad the filaments share one frill of the barrel's radius: the barrel is one conductor, so they have the
         same voltage to the plane and only their total current must continue. Not for via ports. Call it before making
-        the Solver."""
+        the Solver. which: bool per via, those to split (default all)."""
+        which = [True] * len(self.vias) if which is None else list(which)
         if n < 3:
             raise ValueError("split_barrels needs at least 3 filaments")
-        if any(q["kind"] == "via" for q in getattr(self.layout, "internal_ports", [])):
+        if any(q["kind"] == "via" and which[q["via"]] for q in getattr(self.layout, "internal_ports", [])):
             raise NotImplementedError("split_barrels: via ports")
         if getattr(self, "barrel_split", 1) != 1:
             raise ValueError("barrels are already split")
         out, self.barrels = [], []
+        attach = self.via_attach
         for g, v in enumerate(self.vias):
+            if not which[g]:
+                self.barrels.append((g, v.xy, 0.5 * v.drill))
+                out.append(v)
+                continue
             for k in range(n):
                 self.barrels.append((g, v.xy, 0.5 * v.drill))
                 p = 2 * np.pi * (k + 0.5) / n
                 xy = (v.xy[0] + 0.5 * v.drill * np.cos(p), v.xy[1] + 0.5 * v.drill * np.sin(p))
                 out.append(Via(xy, v.drill / n, v.drill / n, v.name, v.top, v.bottom, v.connect, v.antipad))
         self.barrel_split = n
-        self._vias(out)
+        self._vias(out, [attach[g] for g, _, _ in self.barrels])
         return self
+
+    def unsplit_barrels(self):
+        """Copy of this mesh with every via as one filament again (the mesh itself stays as it is)."""
+        import copy
+
+        m = copy.copy(self)
+        if getattr(self, "barrel_split", 1) != 1:
+            m.barrels, m.barrel_split, m.auto_split = None, 1, False
+            m._vias(self.whole_vias)
+        return m
 
     def assign_levels(self, order):
         """Split vias into vertical segments for a stack order (metal layer
@@ -1030,8 +1052,10 @@ class Mesh:
         self.frills = []  # antipad frill nodes: one unknown each, after the via segments
         split = getattr(self, "barrels", None)  # split_barrels: (barrel, axis, radius) of every filament
         shared = {}  # (barrel, plane) -> its frill
+        n_fil = {} if split is None else dict(zip(*np.unique([g for g, _, _ in split], return_counts=True)))
         for k, (v, att) in enumerate(zip(self.vias, self.via_attach)):
             g, xy, rad = (k, v.xy, 0.5 * v.drill) if split is None else split[k]
+            whole = n_fil.get(g, 1) == 1
             for n in (v.top, v.bottom) + v.connect:
                 if n not in rank:
                     raise ValueError(f"via layer {n!r} is not in the stack order {order}")
@@ -1050,7 +1074,7 @@ class Mesh:
                 if a in frill_at:  # the segment below a frill node
                     fr = shared[g, a]
                     k0 = len(self.via_segments)
-                    fr["seg_low"] = k0 if split is None else (fr["seg_low"] or []) + [k0]
+                    fr["seg_low"] = k0 if whole else (fr["seg_low"] or []) + [k0]
                 self.via_segments.append(dict(via=k, top=a, bottom=b, top_tris=att.get(a),
                                               bottom_tris=att.get(b)))
                 if b in frill_at:
@@ -1058,7 +1082,7 @@ class Mesh:
                     if (g, b) in shared:  # another filament of the same barrel
                         shared[g, b]["seg_up"].append(k0)
                         continue
-                    shared[g, b] = dict(via=k, plane=b, seg_up=k0 if split is None else [k0],
+                    shared[g, b] = dict(via=k, plane=b, seg_up=k0 if whole else [k0],
                                         seg_low=None, a=rad, b=0.5 * v.antipad_at(b), xy=xy, nr=FRILL_RINGS)
                     self.frills.append(shared[g, b])
         self.level_order = list(order)
@@ -1174,7 +1198,9 @@ class Mesh:
                 on = np.nonzero(on)[0]
                 out[on, k] = self.edge_len[on]
             else:
-                seg = [i for i, g in enumerate(self.via_segments) if g["via"] == ip["via"] and g["bottom"] == "gnd"]
+                b = getattr(self, "barrels", None)  # split_barrels: position of the port's via among the filaments
+                iv = ip["via"] if b is None else [g for g, _, _ in b].index(ip["via"])
+                seg = [i for i, g in enumerate(self.via_segments) if g["via"] == iv and g["bottom"] == "gnd"]
                 if len(seg) != 1:
                     raise ValueError(f"via port {ip['name']}: no via segment ending on the ground plane")
                 out[self.n_basis + seg[0], k] = 1.0

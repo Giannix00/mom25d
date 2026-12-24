@@ -213,7 +213,10 @@ class ViaWave:
         nv = geom.nv
         op = np.zeros(nv, bool) if geom.via_open is None else np.asarray(geom.via_open, bool)
         self.on = ~op
-        self.lin = self.on.copy()  # segments with a linear function
+        # segments with a linear function; not those that pass a plane without an antipad: their barrel charge would sit against
+        # the edge of a hole of the barrel's own size (transition through one plane: |S11| 0.66 instead of 0.22 at 15 GHz)
+        zp = [float(st.z[k]) for k in st.planes.values()]
+        self.lin = self.on & ~np.array([any(a + 1e-9 < z < b - 1e-9 for z in zp) for a, b in geom.via_spans], bool)
         self.xy = np.array([v.xy for v in geom.vias], float).reshape(-1, 2)
         self.rad = np.array([0.5 * v.drill for v in geom.vias])
         # pieces per section: (segment, span index, coefficient of the global l on the local p, l)

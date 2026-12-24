@@ -209,7 +209,7 @@ class Scene:
                           z0=min(zd) if zd else 0.0, z1=max(zd) if zd else 0.0)
         # vias (whole) and via segments
         self.vias = []
-        for v in m.vias:
+        for v in getattr(m, "whole_vias", m.vias):
             kind = "antipad" if v.antipad is not None else ("plane" if v.connect else "via")
             za, zb = sorted((self.zd(self._z(v.top)), self.zd(self._z(v.bottom))))
             self.vias.append(dict(xy=[round(v.xy[0] / MM, 4), round(v.xy[1] / MM, 4)], r=v.drill / 2 / MM,
@@ -313,7 +313,7 @@ def model_view(solver, out, title="MoM 2.5D model", subtitle="", notes=(), flip=
     data.update(vias=sc.vias, stack=sc.stack,
                 stats=dict(N=int(m.n_unknowns), nb=int(m.n_basis), nw=int(getattr(m, "n_walls", 0)),
                            nv=int(m.n_vias), nf=int(getattr(m, "n_frills", 0)), nt=int(len(m.tris)),
-                           nvias=len(m.vias)))
+                           nvias=len(getattr(m, "whole_vias", m.vias))))
     return _write("model_3d.html", data, out, open_browser, theme)
 
 

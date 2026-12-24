@@ -89,7 +89,7 @@ def test_via_segments_follow_the_stack():
             lay.add_rect(-1 * mm, -1 * mm, 1 * mm, 1 * mm, layer="inner")
         lay.add_via(0, 0, 0.3 * mm, 0.6 * mm, top="top", bottom="gnd")
         m = lay.mesh(0.3 * mm)
-        sol = Solver(m, st, verbose=False)
+        sol = Solver(m, st, verbose=False, vias="full")
         assert m.n_vias == nseg
         assert m.via_segments[0]["top"] == "top" and m.via_segments[-1]["bottom"] == "gnd"
         L = sol.geometry().via_spans

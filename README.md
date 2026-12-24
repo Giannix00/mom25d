@@ -122,9 +122,9 @@ res = Solver(lay.mesh(0.2*mm, edge_cell=0.05*mm), st).sweep(freqs)
     precision, and the solver then uses the original kernels, so
     single-layer results are bit-identical.
 - Couplings between layers in assembly use 3D distances to pick
-  near/mid/far rules. Vertical via currents stay quasi-static: partial
-  inductances with ground images, no mutual inductance to horizontal
-  currents.
+  near/mid/far rules. Vertical via currents are full-wave by default
+  (`viawave.py`, decision 53); what follows on via inductances is the older
+  model, `Solver(vias="quasi-static")`.
 - Validation (`Engine/tests/test_multilayer.py`):
   - two air layers vs exact images: < 1e-6;
   - substrate split into two identical layers vs one slab: |ΔS| 3e-8;
@@ -164,7 +164,7 @@ lay.add_via(2*mm, 0, 0.3*mm, top="top", bottom="gnd", connect=("L2",))  # ground
 - Vias are the only coupling through a plane. A via passes every plane it
   crosses (through an antipad, not modelled otherwise) unless it lists it
   in `connect=`; vias can end on planes (no pad, no charge there).
-- A via's vertical current is cut into one piece per section
+- With `vias="quasi-static"`, a via's vertical current is cut into one piece per section
   (`via_impedance`). Under an open (air) top: quasi-static inductance with
   the image in the plane below, as before. Between two PEC planes (also a
   `top="pec"` cover): parallel-plate modes, ωμ l_a l_b/(4d)·H₀⁽²⁾(kρ) for
@@ -216,7 +216,7 @@ sol.via_currents(res.currents[fi])   # current down each via (per excitation)
   via to the ground plane. On the top layer the via acts as a half-RWG: it
   drains the triangles inside its hole with a uniform charge. If the hole is
   smaller than a cell, it uses the cell(s) containing the centre. That charge
-  couples to everything through G_V. The vertical current couples only to
+  couples to everything through G_V. With `vias="quasi-static"` the vertical current couples only to
   other vertical currents, through the partial inductances of the via and
   its ground image (a 2h wire, half of whose flux belongs to the via). The
   coupling is quasi-static (k₁h ≪ 1), and in the Lorenz gauge horizontal and
@@ -736,7 +736,7 @@ OpenBLAS with the default 22 threads was about 80× slower for the LU.
 
 See **[LIMITATIONS.md](LIMITATIONS.md)** (what fails or is not yet trustworthy, its symptom, what to do instead, how to
 check) and **[ASSUMPTIONS.md](ASSUMPTIONS.md)** (what every result assumes: infinite layers, PEC ground, sheet copper,
-quasi-static vias, delta-gap ports, ...). Read both before setting up a model.
+delta-gap ports, ...). Read both before setting up a model.
 
 ## License
 

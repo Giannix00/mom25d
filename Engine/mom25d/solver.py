@@ -901,7 +901,7 @@ class SweepResult:
 
 class Solver:
     def __init__(self, mesh, substrate, z0=None, verbose=True, method="auto", v_weight=None,
-                 z0_recip_min=None, tand_floor=None, vias="quasi-static", pairs=()):
+                 z0_recip_min=None, tand_floor=None, vias="auto", pairs=()):
         """mesh      : Mesh built from a Layout with ports
         substrate : Substrate (one dielectric, copper on "top") or Stackup
                     (any number of layers; every mesh layer must be one of its
@@ -928,9 +928,13 @@ class Solver:
                     out at 90-116 ohm from couplings |SI| <= 0.2 that were
                     non-reciprocal by up to 0.28. Set it between the weak and
                     the strong couplings (0.3 there).
-        vias      : "quasi-static" (default) or "full": full-wave vertical
-                    via currents, coupled to the traces and varying linearly
-                    along each segment (viawave.py).
+        vias      : "auto" (default): full-wave vertical via currents, coupled to the traces and varying linearly along each
+                    segment (viawave.py), and every barrel as 4 filaments (Mesh.split_barrels, done here on `mesh` unless it is
+                    split already), except vias that pass a plane without connecting to it and via ports. In a shielding box or
+                    with thick metal, where these do not exist: quasi-static, with a warning.
+                    "full": full-wave, barrels as the mesh has them.
+                    "quasi-static": the default before decision 53: one uniform current per via, not coupled to the traces.
+                    Coupling between lines through stitched ground came out 15-30 dB too high with it.
         tand_floor : opt-in (default None): loss tangent given to every
                     dielectric when ALL of them are lossless and the layout
                     has lumped gaps or internal ports. Internal-port results
@@ -943,8 +947,12 @@ class Solver:
                     with its own gamma and Z0; a single-ended fit of coupled feeds mixes the two. See SweepResult.pairs."""
         from .layered import Stackup
 
-        if vias not in ("quasi-static", "full"):
-            raise ValueError("vias must be 'quasi-static' or 'full'")
+        if vias not in ("auto", "quasi-static", "full"):
+            raise ValueError("vias must be 'auto', 'quasi-static' or 'full'")
+        if vias == "auto":
+            mesh, vias = self._auto_vias(mesh, substrate if isinstance(substrate, Stackup) else substrate.to_stackup())
+        elif vias == "quasi-static" and getattr(mesh, "auto_split", False):
+            mesh = mesh.unsplit_barrels()  # split by another Solver, not by the user
         self.vias_full = vias == "full" and bool(getattr(mesh, "n_vias", 0))
         self._wave = None
         if self.vias_full:
@@ -1060,6 +1068,33 @@ class Solver:
                    port.ground.key(hp) if port.ground is not None else None, port.z0_from)
             self.groups.setdefault(key, []).append(p)
         self._pair_ports(pairs)
+
+    AUTO_FILAMENTS = 4  # filaments per barrel with vias="auto"
+
+    @classmethod
+    def _auto_vias(cls, mesh, st):
+        """(mesh, vias) for vias="auto". Vias that pass a plane and via ports stay one filament: through one plane opening (0.7 mm,
+        15 GHz) four filaments put the phase of S21 5 deg from openEMS and Palace, one 2.6 deg (decision 53)."""
+        if not getattr(mesh, "n_vias", 0):
+            return mesh, "quasi-static"
+        why = [t for t, on in (("a shielding box", getattr(mesh, "box", None) is not None), ("thick metal", getattr(mesh, "n_walls", 0))) if on]
+        if why:
+            import warnings
+
+            warnings.warn(f"quasi-static vias: full-wave vias do not work with {' or '.join(why)}. Coupling through stitched ground may "
+                          "come out 15-30 dB too high (LIMITATIONS.md)", stacklevel=3)
+            return (mesh.unsplit_barrels() if getattr(mesh, "auto_split", False) else mesh), "quasi-static"
+        if getattr(mesh, "barrel_split", 1) == 1:
+            z = {**{n: st.level_z(n) for n in list(st.metals) + list(st.planes)}, "gnd": -1.0}
+            ports = {q["via"] for q in getattr(mesh.layout, "internal_ports", []) if q["kind"] == "via"}
+            which = []
+            for k, v in enumerate(mesh.vias):
+                lo, hi = sorted((z.get(v.top, 0.0), z.get(v.bottom, 0.0)))
+                which.append(k not in ports and not any(lo < z[p] < hi for p in mesh.planes if p in st.planes and p not in v.connect))
+            if any(which):
+                mesh.split_barrels(cls.AUTO_FILAMENTS, which)
+                mesh.auto_split = True
+        return mesh, "full"
 
     @classmethod
     def _auto_method(cls, mesh):
