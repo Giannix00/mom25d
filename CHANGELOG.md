@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fix: full-wave vias in stacks below 0.5 mm whose heights are no multiple of 1 pm** (10/3 um, for example). The spans of the via pieces were
+  rounded to 1 pm and then looked for among the interfaces with a tolerance of 1e-9 of the height of the stack. Where that failed, the via lost its
+  current in the layer: line of four sheets joined by vias, 9.5 um above ground, S wrong by 0.26 at 100 GHz. Test: `test_interfaces_at_any_height`.
 - **New: `Stackup(bottom="air")`**, no ground plane below the stack (decision 55). The ground is then a meshed metal level like any other, as on a
   chip with its ground plane in a lower metal. All solver methods, full-wave vias and thick metal. What needs the level "gnd" (feed-line ports,
   vias to it, field maps, a shielding box) raises an error. Tests: `test_open_bottom.py`.

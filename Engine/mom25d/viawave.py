@@ -229,17 +229,18 @@ class ViaWave:
         tol = 1e-12
         for s in range(len(st.bounds) - 1):
             z0, z1 = float(st.z[st.bounds[s]]), float(st.z[st.bounds[s + 1]])
-            spans, rows = [], []
+            spans, keys, rows = [], [], []
             for k in np.nonzero(self.on)[0]:
                 a, b = geom.via_spans[k]
                 lo, hi = max(a, z0), min(b, z1)
                 if hi - lo <= tol:
                     continue
                 key = (round(lo - z0, 12), round(hi - z0, 12))
-                if key not in spans:
-                    spans.append(key)
+                if key not in keys:
+                    keys.append(key)
+                    spans.append((lo - z0, hi - z0))  # not rounded: SectionKernels looks for them among the interfaces
                 x0, x1 = (2 * (q - a) / (b - a) - 1 for q in (lo, hi))
-                rows.append((k, spans.index(key), 0.5 * (x0 + x1), 0.5 * (x1 - x0)))
+                rows.append((k, keys.index(key), 0.5 * (x0 + x1), 0.5 * (x1 - x0)))
             if rows:
                 self.pieces[s] = (spans, rows)
         self.qp = quad_points(m.verts, TRI7_BARY)
