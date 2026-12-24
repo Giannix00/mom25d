@@ -1047,7 +1047,8 @@ class Mesh:
 
         Unknown n_basis + k is the current of segment k flowing DOWN. It
         leaves the triangles of its upper layer with a uniform charge
-        density and arrives in those of its lower layer (nothing for the
+        density (or in the shares `via_share` of a subclass, which come with
+        the segment) and arrives in those of its lower layer (nothing for the
         ground plane or an inner plane): a half-RWG at each end, joined by
         the vertical current (a segment between two planes has no charge at
         all). The rest of each pad is ordinary RWG copper, so the horizontal
@@ -1062,6 +1063,7 @@ class Mesh:
         n_fil = {} if split is None else dict(zip(*np.unique([g for g, _, _ in split], return_counts=True)))
         for k, (v, att) in enumerate(zip(self.vias, self.via_attach)):
             g, xy, rad = (k, v.xy, 0.5 * v.drill) if split is None else split[k]
+            share = self.via_share[k] if hasattr(self, "via_share") else {}
             whole = n_fil.get(g, 1) == 1
             for n in (v.top, v.bottom) + v.connect:
                 if n not in rank:
@@ -1082,8 +1084,8 @@ class Mesh:
                     fr = shared[g, a]
                     k0 = len(self.via_segments)
                     fr["seg_low"] = k0 if whole else (fr["seg_low"] or []) + [k0]
-                self.via_segments.append(dict(via=k, top=a, bottom=b, top_tris=att.get(a),
-                                              bottom_tris=att.get(b)))
+                self.via_segments.append(dict(via=k, top=a, bottom=b, top_tris=att.get(a), bottom_tris=att.get(b),
+                                              top_share=share.get(a), bottom_share=share.get(b)))
                 if b in frill_at:
                     k0 = len(self.via_segments) - 1
                     if (g, b) in shared:  # another filament of the same barrel

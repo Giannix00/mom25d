@@ -323,6 +323,11 @@ def _morton_order(xy):
     return np.argsort(spread(q[:, 0]) | (spread(q[:, 1]) << np.uint64(1)), kind="stable")
 
 
+def via_charge(share, area):
+    """Charge density on the triangles where one ampere of via current enters: uniform, or by their shares of it."""
+    return 1 / area.sum() if share is None else share / area
+
+
 class AssemblyGeometry:
     """Frequency-independent part of `assemble` for one mesh: quadrature
     points, RWG coefficients, test-block ordering (blocks stay on one metal
@@ -429,11 +434,11 @@ class AssemblyGeometry:
                 ends = []
                 t = g["top_tris"]
                 if t is not None:  # None: the segment starts on a plane
-                    self.Dvia[self.pad_pos[t], k] += 1 / A[t].sum()
+                    self.Dvia[self.pad_pos[t], k] += via_charge(g["top_share"], A[t])
                     ends.append((tl[t[0]], 1.0))
                 t = g["bottom_tris"]
                 if t is not None:
-                    self.Dvia[self.pad_pos[t], k] -= 1 / A[t].sum()
+                    self.Dvia[self.pad_pos[t], k] -= via_charge(g["bottom_share"], A[t])
                     ends.append((tl[t[0]], -1.0))
                 self.via_ends.append(ends)
             if via_z is None:
@@ -1362,10 +1367,10 @@ class Solver:
         for k, g in enumerate(m.via_segments):
             t = g["top_tris"]
             if t is not None:
-                div[t] += x[m.n_basis + k] / m.area[t].sum()
+                div[t] += np.multiply.outer(via_charge(g["top_share"], m.area[t]), x[m.n_basis + k])
             t = g["bottom_tris"]
             if t is not None:
-                div[t] -= x[m.n_basis + k] / m.area[t].sum()
+                div[t] -= np.multiply.outer(via_charge(g["bottom_share"], m.area[t]), x[m.n_basis + k])
         return -div / (1j * omega)
 
     def via_currents(self, x):

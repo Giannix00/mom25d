@@ -109,6 +109,19 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
   read a fixed 8 GB (no /proc/meminfo); it now asks GlobalMemoryStatusEx.
 - Whole boards (1e7-1e8 unknowns): do not solve whole — cut into windows, cascade (scaling notes in CLAUDE.md).
 
+## Fast solver for chip passives (`mom25d.skeleton`, D56)
+
+| Limitation | Symptom | Do instead / check |
+|---|---|---|
+| Only via ports and the ports of `Structure`; no feed-line or gap ports, lumped elements, antipads, openings, `add_thickness`, shielding box | `NotImplementedError` | `Solver` |
+| Vias are quasi-static, as with `Solver(vias="quasi-static")` (D53) | Coupling through stitched ground too high once the vias are longer than about 0.1 rad; a warning says so. Two lines in a stitched pour (coupling below -40 dB): within 1.5 dB of full-wave vias up to 0.02 rad, 4-8 dB off at 0.04 rad, 15-17 dB at 0.1 rad | On a chip usually small (two coupled lines, 300 um long and 9.5 um above ground: S changes by 0.004 at 100 GHz, 0.011 at 200 GHz); `chip.solve_dense(mesh, freqs, vias="full")`; boards: `Solver` |
+| `SkeletonResult.error` is an estimate of the solver and interpolation error, not a bound, and says nothing about the mesh | At narrow resonances the true error can be 30 times larger, in tests still about the requested `accuracy` or below; a very narrow, weakly coupled resonance can be missed | Solve a few extra frequencies with `solve`; halve the cells once per kind of structure |
+| Thick metal as sheets | C of two lines at a gap below the metal thickness several per cent off | More sheets and a narrower edge cell; compare with a 3-D solver once |
+| Capacitor with a thin film whose larger plate extends only little beyond the smaller one; two conductors that overlap on a few micrometres at a distance below 1 um | C too small, e.g. by 18 % for 10 x 10 um with a film of 40 nm and a margin of 0.6 um on the default mesh | Mesh with `edge=0.3*um, cell=1.5*um, largest=2*um` (3 %) |
+| Planes hundreds of micrometres wide without `ground=True` | Few, very long cells inside the metal, a warning | `ground=True`, or a smaller window |
+| Two metals must not touch or overlap in height; a port needs a free way between its two metals | `ValueError` | Draw touching parts as one metal; port between two conductors at the same height: one metal and `minus_line` |
+| Triangles are paired to quadrilaterals | On coarse board meshes up to 0.03 in S away from `Solver` on the same mesh | Finer cells; both converge to the same result (0.006 at 10 GHz with 0.2-mm cells) |
+
 ## Losses and materials
 
 - No conductor roughness model; no frequency-dispersive eps / tan d.

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **New: `mom25d.skeleton`**, a fast direct solver for chip passives (decision 56). `Structure` describes a chip (dielectrics with conductivity, metals
+  of finite thickness as several sheets, via fields, ports between two metals or across a gap within one) and meshes it with quadrilaterals.
+  `SkeletonSolver` solves it by recursive skeletonization with a third-order correction from the residual of the full matrix, and sweeps
+  adaptively with an error estimate. It also takes a `Layout` with via ports. 32 parallel lines of thick metal over a meshed ground (22 161 unknowns) on
+  6 cores: 2.0 s per frequency (dense 258 s), 26 s for a sweep of 200 frequencies; S within 0.004 of the dense solver at 100 GHz, closer on finer
+  meshes. Vias are quasi-static, a warning tells when they are too long for that.
+  Extra `chip` (numba, shapely). Docs `Engine/docs/skeleton.md`, benchmark `Engine/tools/skeleton_bench.py`, example `Models/onchip_inductor`; tests
+  `test_skeleton.py`.
 - **Fix: full-wave vias in stacks below 0.5 mm whose heights are no multiple of 1 pm** (10/3 um, for example). The spans of the via pieces were
   rounded to 1 pm and then looked for among the interfaces with a tolerance of 1e-9 of the height of the stack. Where that failed, the via lost its
   current in the layer: line of four sheets joined by vias, 9.5 um above ground, S wrong by 0.26 at 100 GHz. Test: `test_interfaces_at_any_height`.
