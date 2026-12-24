@@ -36,6 +36,7 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 | A part's **grounded paddle split** between two section models | Each half resonates (lambda_g/2 patch), 10-25 % missing in narrow peaks | Model the lines on both sides of the part as one model; insert the part's S2P after de-embedding |
 | Cutting ground by **boxes** at port planes | Unstitched fingers or a section's own ground removed at bends | Nearest-RF ownership (Voronoi) of the ground |
 | Part bodies (packages, lids, resistor bodies) are **not modelled** | Coupling across a part (e.g. amplifier output -> input) without the package's shielding | Treat such coupling as indicative; cross-check with a 3-D solver |
+| **No ground plane** (`Stackup(bottom="air")`, D55): no feed-line ports, no vias to "gnd", no planes or cover, no field maps, no shielding box | `ValueError` / `NotImplementedError` | Mesh the ground as a metal level; via or gap ports |
 
 ## Shielding box (`Layout.add_box`)
 

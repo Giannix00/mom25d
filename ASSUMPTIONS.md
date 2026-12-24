@@ -9,7 +9,7 @@ another solver: a difference may be one of these, not an error. Things that fail
 - **Laterally infinite layers.** Every dielectric layer, the ground plane and every inner plane extend to infinity.
   Unless a shielding box is set (`Layout.add_box`), there are no board edges, no side walls and no enclosure: power that leaves the modelled copper (surface waves,
   parallel-plate waves between planes, radiation) never comes back. Board-edge and cavity resonances do not exist (D18).
-- **PEC ground at the bottom** of the stack (z = 0). Inner planes are PEC sheets of zero thickness (a foil is one
+- **PEC ground at the bottom** of the stack (z = 0), or air there with `Stackup(bottom="air")` (D55). Inner planes are PEC sheets of zero thickness (a foil is one
   plane at its top face; D33); the top is air (open) or a PEC cover.
 - **Copper is a zero-thickness sheet** unless `add_thickness` is used (two sheets + side walls, D30). With a sheet,
   the thickness enters only through the surface impedance; a thin-sheet edge offset (e.g. `EDGE_DELTA`) may be used

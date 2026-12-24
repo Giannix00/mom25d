@@ -133,6 +133,23 @@ res = Solver(lay.mesh(0.2*mm, edge_cell=0.05*mm), st).sweep(freqs)
     (`Engine/tests/data/ref_multilayer_openems.py`): S21 phase within 0.4–0.9° from
     1 to 15 GHz, |S11| < −24 dB in both.
 
+### Without a ground plane
+
+`Stackup(layers, metals, bottom="air")` leaves the space below layer 1 open.
+The ground is then a metal level like any other and is meshed, as on a chip
+with its ground plane in a lower metal. Ports are internal ports; a via port
+may lie between two metal levels:
+
+```python
+st = Stackup([Dielectric(50*um, 4.1), Dielectric(100*um, 4.1)], {"ref": 1, "sig": 2}, bottom="air")
+via = lay.add_via(x, y, drill=40*um, top="sig", bottom="ref")
+lay.add_via_port("P1", via)                        # gap between the barrel and "ref"
+```
+
+Works with every solver method and with full-wave vias. Whatever needs the
+level `"gnd"` (feed-line ports, vias to it, field maps, a shielding box)
+raises an error. Tests: `Engine/tests/test_open_bottom.py`.
+
 ### Inner ground planes
 
 ```

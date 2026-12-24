@@ -123,6 +123,7 @@ Bare module names are in `Engine/mom25d/`.
 | `Engine/tests/test_odb.py` | synthetic inch-unit ODB++ tree (incl. out-of-order surface hole) + solve |
 | `Engine/tests/test_multilayer.py` | layered kernels vs slab / images, split substrate, stripline vs Cohn, via segments, top->inner transition vs openEMS (~45 s) |
 | `Engine/tests/data/ref_multilayer_openems.py` | openEMS script for `transition_openems.txt` (~10 min) |
+| `Engine/tests/test_open_bottom.py` | no ground plane (decision 55): stack upside down, distant ground plane, meshed plane vs solid one, H-matrix / FFT vs dense (~15 s) |
 | `Engine/tests/test_thin_layers.py` | stacks a few um thick: levels far apart beside a thin layer, number of wavenumbers at 1 GHz (~5 s) |
 | `Engine/tests/test_planes.py` | inner PEC planes: sections vs separate stacks, parallel-plate via impedance, top -> via through L2 -> stripline with / without stitching (~40 s) |
 | `Engine/tests/data/ref_plane_openems.py` | openEMS script for `plane_openems.txt` / `plane_stitch_openems.txt` (`SIM_DIR=` local tmp) |
@@ -979,6 +980,11 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       (eps_eff from two lengths within 0.3 % of Palace); taking 20 fF off each port closed most of the difference. With the sheet source -13.8 dB.
     - rms of |dS11, dS21| over 5-30 GHz to openEMS / Palace: 4 mm lines 0.126 / 0.121 -> 0.058 / 0.068, 8 mm lines 0.150 / 0.135 -> 0.052 / 0.048 (linear).
       Halving the edge cells changes it by less than 0.01.
+55. **Stacks without a ground plane** (2026-12-24, `Stackup(bottom="air")`, tests `test_open_bottom.py`). The transmission lines end in the admittance
+    of air at z = 0 instead of a short (`LayeredGreens._tl`), the full-wave vias in i = -w / u0 (`SectionKernels._solve`).
+    - No image below: `via_sections` returns -inf as the bottom of the section, `via_impedance` and `wall_impedance` leave the image out.
+    - Strong checks, use them after changes: the stack upside down gives the same S (5e-12 with full-wave vias), and a ground plane 5 mm below
+      changes S by 1e-4 (60 GHz, 100 um between the levels).
 
 ## Validation baseline (keep these numbers when changing things)
 

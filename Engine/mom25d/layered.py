@@ -65,6 +65,10 @@ class Stackup:
     metals   : {name: interface index 1..N}; interface k is the top of layer
                k. Default {"top": N}. The ground plane is level "gnd" (0).
     top      : "air" (open) or "pec" (cover on top of layer N, e.g. stripline)
+    bottom   : "gnd" (ground plane at z = 0) or "air": open half space below
+               layer 1. The ground is then a meshed metal level like any other
+               (chips: a plane in a lower metal), ports are internal ports; no
+               via, feed line or field map can refer to "gnd"
     sigma, t : conductor conductivity [S/m] (None: PEC) and thickness [m]
     ground_loss : include the ground plane's conductor loss (in every
                section the loss of the plane below it; covers are lossless)
@@ -79,6 +83,7 @@ class Stackup:
     t: float = 35e-6
     ground_loss: bool = True
     planes: dict = None
+    bottom: str = "gnd"
 
     def __post_init__(self):
         if not self.layers:
@@ -89,6 +94,10 @@ class Stackup:
             self.metals = {"top": n}
         if self.top not in ("air", "pec"):
             raise ValueError("top must be 'air' or 'pec'")
+        if self.bottom not in ("gnd", "air"):
+            raise ValueError("bottom must be 'gnd' or 'air'")
+        if self.bottom == "air" and (self.top == "pec" or self.planes):
+            raise ValueError("bottom='air' is for stacks without any PEC plane (no planes, no cover)")
         for name, k in self.metals.items():
             if name == GND:
                 raise ValueError("'gnd' is reserved for the ground plane")
@@ -174,12 +183,13 @@ class Stackup:
         lo, hi = self.bounds[s], self.bounds[s + 1]
         metals = {n: k - lo for n, k in self.metals.items() if lo < k <= hi}
         return Stackup(self.layers[lo:hi], metals, "pec" if self.section_top_pec(s) else "air",
-                       self.sigma, self.t, self.ground_loss)
+                       self.sigma, self.t, self.ground_loss, bottom=self.bottom)
 
     def via_sections(self, freq):
         """[(z_bottom, z_top, k_tem or None)] per section for via currents:
         k_tem is the parallel-plate TEM wavenumber (series-averaged eps) of a
-        section closed by PEC on both sides, None for an open (air) top."""
+        section closed by PEC on both sides, None for an open (air) top.
+        z_bottom is -inf without a ground plane (bottom="air")."""
         k0 = 2 * np.pi * freq / C0
         out = []
         for s in range(len(self.bounds) - 1):
@@ -189,7 +199,7 @@ class Stackup:
                 lay = self.layers[lo:hi]
                 inv = sum(d.t / (d.eps_r * (1 - 1j * d.tand)) for d in lay) / sum(d.t for d in lay)
                 k = k0 * np.sqrt(1 / inv)
-            out.append((float(self.z[lo]), float(self.z[hi]), k))
+            out.append((-np.inf if self.bottom == "air" else float(self.z[lo]), float(self.z[hi]), k))
         return out
 
     def surface_impedance(self, freq, t=None):
@@ -281,11 +291,15 @@ class LayeredGreens:
         e = np.exp(-2 * x)
         T = (1 - e) / (1 + e)  # tanh(u t)
         S = 2 * np.exp(-x) / (1 + e)  # sech(u t)
+        open_below = self.stack.bottom == "air"
         out = []
         for y, yair in ((u, u0), (self.epsc[:, None] / u, 1.0 / u0)):
             # input admittances looking down / up at interfaces 1..N
             ydn = np.empty((N + 1, K), complex)
-            ydn[1] = y[0] / T[0]  # layer 1 shorted by the ground
+            if open_below:
+                ydn[1] = y[0] * (yair + y[0] * T[0]) / (y[0] + yair * T[0])  # layer 1 on air
+            else:
+                ydn[1] = y[0] / T[0]  # layer 1 shorted by the ground
             for k in range(2, N + 1):
                 yl, yk, tk = ydn[k - 1], y[k - 1], T[k - 1]
                 ydn[k] = yk * (yl + yk * tk) / (yk + yl * tk)
@@ -303,8 +317,10 @@ class LayeredGreens:
             V = np.zeros((L, N + 1, K), complex)
             for l, s in enumerate(self.il):
                 V[l, s] = 1.0 / (ydn[s] + yup[s])
-                for k in range(s, 1, -1):  # down to interface 1 (V_0 = 0)
+                for k in range(s, 1, -1):  # down to interface 1 (V_0 = 0 on the ground)
                     V[l, k - 1] = V[l, k] * S[k - 1] / (1 + ydn[k - 1] / y[k - 1] * T[k - 1])
+                if open_below:
+                    V[l, 0] = V[l, 1] * S[0] / (1 + yair / y[0] * T[0])
                 for k in range(s, N):  # up through layer k+1
                     if k + 1 == N and pec_top:
                         break  # V_N = 0 on the cover

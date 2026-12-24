@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **New: `Stackup(bottom="air")`**, no ground plane below the stack (decision 55). The ground is then a meshed metal level like any other, as on a
+  chip with its ground plane in a lower metal. All solver methods, full-wave vias and thick metal. What needs the level "gnd" (feed-line ports,
+  vias to it, field maps, a shielding box) raises an error. Tests: `test_open_bottom.py`.
+- `Layout.add_via_port`: the via may also end on a metal level (port between two metals), not only on the ground plane.
 - **Fix: `LayeredGreens` stopped with "`y` must contain only finite values"** for two metal levels far apart in a stack with a thin layer
   (0.25-um layer, levels more than 11.8 um apart): exp(K dz) overflowed while the closed-form coefficient was read off.
 - Leaner tables of thin stacks at low frequencies: 62 000 wavenumbers for a 14-um stack with a 0.5-um layer, before 755 000 at 10 GHz (30 s) and ten
