@@ -317,6 +317,7 @@ class HOperator:
         g, nt = self.geom, self.geom.nt
         self._K = (K.indptr, K.indices)
         idx = sp.csr_matrix((np.arange(1, K.nnz + 1), K.indices, K.indptr), shape=(nt, nt))
+        self._Kt = idx.T.tocsr().data - 1  # position of each pair's mirror image
         self._where = []
         for rows, cols, src, _, ch in self.leaves:
             w = []
@@ -571,8 +572,9 @@ class HOperator:
         self.stats = dict(near_nnz=self.near.nnz, far_entries=nent, dense_equiv=self.N**2,
                           t_near=t1 - t0, t_far=t2 - t1, t_extra=time.time() - t2)
         if Kd is not None:  # div^T K div / (j omega eps0): RWG and via unknowns
-            K = sp.csr_matrix((Kd, self._K[1], self._K[0]), shape=(g.nt, g.nt))
-            self._charge_done(0.5 * (K + K.T), inv_jwe)
+            # not K + K.T, which drops pairs that are exactly zero (levels on either side of a plane)
+            K = sp.csr_matrix((0.5 * (Kd + Kd[self._Kt]), self._K[1], self._K[0]), shape=(g.nt, g.nt))
+            self._charge_done(K, inv_jwe)
             self._Qvv = None if IVvv is None else 0.5 * inv_jwe * (IVvv + IVvv.T)
         self._prec = None
         return self

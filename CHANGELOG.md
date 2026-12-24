@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed: the FFT solver stopped with an AssertionError on boards with copper on two levels** separated by a plane, or farther apart than about
+  three times the longest cell edge. Since `"auto"` takes the FFT for large models, such boards above 7000 unknowns failed. No wrong results.
 - **`Solver(method="auto")`, the default, now takes the FFT solver for large models** (decision 50): above 7000 unknowns or when a dense Z does not
   fit in memory, where it took the H-matrix. Up to 14x faster per frequency and usually less memory; S differs by up to about 2e-4.
   The H-matrix stays for meshes with very uneven cells (the FFT would run out of memory) and without numba. Boxes and full-wave vias: dense as before.

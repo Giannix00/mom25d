@@ -143,8 +143,8 @@ class PFFTOperator(HOperator):
         ptr, ind = self._K
         nt = self.geom.nt
         keep = sp.csr_matrix((np.ones(ind.size), ind, ptr), shape=(nt, nt))
-        c = self.solver.mesh.centroid
-        t = cKDTree(c)
+        m = self.solver.mesh
+        t = cKDTree(np.c_[m.centroid, self.solver.zl[m.tri_layer]])  # with height, as the leaf pairs: levels far apart are not near
         ij = t.query_pairs(self.rnear, output_type="ndarray")
         i, j = np.r_[ij[:, 0], ij[:, 1], np.arange(nt)], np.r_[ij[:, 1], ij[:, 0], np.arange(nt)]
         K = (sp.csr_matrix((np.ones(i.size), (i, j)), shape=(nt, nt)) + keep).tocsr()

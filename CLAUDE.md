@@ -923,6 +923,8 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       8.6 GB. 72 %, N 8380: 66 / 41 / 41 / 42 s, 12.8 GB; 49 / 36 / 34 / 29 s, 4.5 GB. 39 %, N 20 170: killed at 30 GB; 14.5 GB.
     - Plane opening, N 14 373 (6662 in the opening): 184 / 537 / 469 / 245 s; 202 / 525 / 2649 / 188 s. 66 iterations at 1 GHz.
     - |dS| <= 2.4e-4 in all but the 72 % case (1e-3 at 30 GHz).
+    - All of these had one copper level. With two (plane between them, or far apart) the FFT stopped on an assertion, found the same day: scipy's K + K.T
+      drops exact zeros, and the near pairs of K were chosen without the height. Fixed; `test_two_levels_apart`.
 
 ## Validation baseline (keep these numbers when changing things)
 
