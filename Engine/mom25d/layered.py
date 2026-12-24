@@ -202,6 +202,20 @@ class Stackup:
         return kc / self.sigma / np.tanh(kc * (self.t if t is None else t))
 
 
+def _graded_panels(start, end, widest, k, order=8):
+    """Gauss nodes and weights on panels as wide as their distance from k, the last branch point, and at most `widest`.
+
+    Equal panels no wider than k itself need 755 000 nodes for a 14-um stack with a 0.5-um layer at 10 GHz (30 s) and ten
+    times as many at 1 GHz, these 62 000 for the same kernels (1e-9)."""
+    edges = [start]
+    while edges[-1] < end:
+        edges.append(min(end, edges[-1] + min(widest, edges[-1] - k)))
+    x, w = np.polynomial.legendre.leggauss(order)
+    edges = np.array(edges)
+    half = 0.5 * np.diff(edges)[:, None]
+    return (edges[:-1, None] + half * (1 + x)).ravel(), (half * w).ravel()
+
+
 class _Pair:
     """Kernels between two metal levels: g = c/(4 pi R) + S(rho),
     R = sqrt(rho^2 + dz^2)."""
@@ -327,9 +341,8 @@ class LayeredGreens:
         self.dz = np.abs(self.zl[:, None] - self.zl[None, :])
         self.c = np.zeros((3, L, L), complex)
         self.kx = np.zeros((2, L, L), complex)
-        tmin = self.t.min()
-        Kbig = 15.0 / tmin
-        big = None
+        Kbig = 15.0 / self.t.min()
+        big = {}  # spectral kernels at the wavenumber the leading coefficient is read from
         for i in range(L):
             for j in range(L):
                 if i == j:
@@ -339,12 +352,15 @@ class LayeredGreens:
                     self.kx[0, i, j] = np.sqrt(0.5 * (ka**2 + kb**2))
                     self.kx[1, i, j] = np.sqrt((eb * ka**2 + ea * kb**2) / (ea + eb))
                     continue
-                if big is None:
-                    big = [g[..., 0] for g in self.spectral(np.array([Kbig]))]
+                # exp(ux dz) overflows for a pair far apart above a thin layer (0.25 um layer, sheets more than 11.8 um apart):
+                # use a smaller K there. Its value only moves terms between the closed form and the table.
                 dz = self.dz[i, j]
-                ux = np.sqrt(Kbig**2 - self.k0**2 + 0j)
+                K = min(Kbig, 600.0 / dz)
+                if K not in big:
+                    big[K] = [g[..., 0] for g in self.spectral(np.array([K]))]
+                ux = np.sqrt(K**2 - self.k0**2 + 0j)
                 f = 2 * ux * np.exp(ux * dz)
-                cA, cV, cW = (f * g[i, j] for g in big)
+                cA, cV, cW = (f * g[i, j] for g in big[K])
                 if self.zl[j] < self.zl[i]:
                     cW = 0.0  # source below the observer: -Int E_z dz is finite at rho = 0
                 self.c[:, i, j] = (cA, cV, cW)
@@ -373,9 +389,8 @@ class LayeredGreens:
         dk1 = w * (1 + 1j * a * np.pi / T * np.cos(np.pi * t / T))
         tmin = self.t.min()
         kmax = max(40 * kmaxr, 20.0 / tmin, T * 1.5)
-        dk = min(np.pi / self.rho_max, 0.5 / tmin, kmaxr)
-        n2 = int(np.ceil((kmax - T) / dk))
-        t2, w2 = _gauss_panels(T, kmax, n2, 8)
+        dk = min(np.pi / self.rho_max, 0.5 / tmin)
+        t2, w2 = _graded_panels(T, kmax, dk, kmaxr)
         self._kr_c, self._w_c = kr1, dk1
         self._kr_r, self._w_r = t2, w2.astype(complex)
 
