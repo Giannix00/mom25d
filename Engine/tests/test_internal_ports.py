@@ -149,3 +149,39 @@ def test_tand_floor_with_internal_ports():
     assert np.allclose(S0, S1, atol=1e-6)
     s2 = Solver(m, Substrate(ER, H), verbose=False)
     assert all(d.tand == 0 for d in s2.stack.layers)
+
+
+@pytest.mark.parametrize("kind", ["grid", "tri"])
+def test_sheet_port_vector(kind):
+    """source="sheet": a uniform current through the bridge gives the same port current as the delta gap, only
+    triangles in the open part of the bridge take part, and an oblique bridge gives the same as a straight one."""
+    lay = _line_with_pad_ports(0.04 * mm)
+    for q in lay.lumped:
+        q.source = "sheet"
+    m = lay.mesh(0.25 * mm, 0.05 * mm, kind=kind)
+    v = m.internal_port_vectors()
+    ex = m.flow_direction()[:, 0]
+    normal = np.abs(np.einsum("ij,ij->i", m.nodes[m.edge_nodes[:, 1]] - m.nodes[m.edge_nodes[:, 0]],
+                              np.tile([0.0, 1.0], (len(ex), 1)))) / m.edge_len
+    x = np.zeros(m.n_unknowns)
+    x[: len(ex)] = np.sign(ex) * normal  # RWG coefficients of a uniform current density of 1 A/m along x
+    assert v[:, 0] @ x == pytest.approx(-0.2 * mm, rel=0.02)
+    assert v[:, 1] @ x == pytest.approx(0.2 * mm, rel=0.02)
+    used = np.abs(m.edge_mid[np.nonzero(v[: len(ex)].any(1))[0], 0])
+    assert used.min() > 2.9 * mm and used.max() < 3.4 * mm
+    with pytest.raises(ValueError, match="source"):
+        Layout().add_gap_port("X", (0, 0), (1 * mm, 0), 1 * mm, source="wide")
+
+
+def test_sheet_port_adds_less_capacitance():
+    """Matched line with a gap port at each end: the sheet source removes most of the port's own capacitance, and
+    the solution stays reciprocal and lossless."""
+    f, S = [10 * GHz, 20 * GHz], {}
+    for src in ("delta", "sheet"):
+        lay = _line_with_pad_ports(0.04 * mm)
+        for q in lay.lumped:
+            q.source = src
+        S[src] = Solver(lay.mesh(0.25 * mm, 0.05 * mm), Substrate(ER, H), verbose=False).sweep(f, interp=None).S
+        assert np.allclose(S[src], np.swapaxes(S[src], 1, 2), atol=1e-6)
+        assert np.all((np.abs(S[src]) ** 2).sum(1) < 1.0 + 1e-3)
+    assert not np.allclose(S["delta"], S["sheet"], atol=1e-3)

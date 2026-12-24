@@ -18,7 +18,7 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 | Limitation | Symptom | Do instead / check |
 |---|---|---|
 | Gap and via ports with **tan d exactly 0** (D35): fixed 2026-12-23 (D40) | Before the fix S11 changed by several dB between tan d 0 and 1e-5; the lossy results were the wrong ones | Rerun lossy models with internal ports or single vias made with an older version |
-| Gap-port **parasitics** (bridge + slot) are in S (D35) | S11 -10..-18 dB on a matched line | De-embed with straight reference lines of the same port type (two lengths + a third to check) |
+| Gap-port **parasitics** (bridge + slot) are in S (D35) | S11 -10..-18 dB on a matched line | De-embed with straight reference lines of the same port type (two lengths + a third to check). To compare with a 3-D solver's lumped ports use `add_gap_port(..., source="sheet")` (D54) |
 | **Truncated ground** at a gap port's ground terminal (narrow band, one-via fragments) (D35) | Narrow resonances in missing power, "port failures" | Ground band >= 2-3 mm, drop via-less islands; stitch the terminal |
 | Feed **fit window in a near field** (stub, resistor, bend within ~1 mm of the reference plane) (D28) | Non-reciprocal raw S (|S_ij - S_ji| large), odd Z0 | Longer feeds / larger `margin`; `Solver(z0_recip_min=)`; check raw reciprocity first |
 | Line voltage invalid where the strip's return is the plane **above** (flipped boards, dummy grounds) (D28) | Before 2026-12-23: Z0 drifting with f, eps_eff biased 3-4 % | Fixed (D42): the voltage goes to the plane the line returns in. Older versions: `Solver(v_weight=0)` (window >~ lambda_g/2), `Port(z0_from="reciprocity")` |
