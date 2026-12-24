@@ -88,11 +88,15 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 - Dense solve memory ~48 N² bytes (three complex N x N matrices): ~22 k unknowns in 30 GB.
 - H-matrix: memory, not speed, is the gain near N ~ 1e4; measured N = 30 554 (16 ports): 19 GB peak, ~49 min per
   frequency, the per-port GMRES solves dominate (before the new preconditioner of D43, which needs ~10 iterations at low frequency).
-- FFT solver (`method="pfft"`, D43): opt-in, needs numba; no shielding box or `vias="full"`. |dS| up to 3e-3 at 0.1 GHz (H-matrix
+- FFT solver (`method="pfft"`, D43; `"auto"` takes it above 7000 unknowns, D50): needs numba; no shielding box or `vias="full"`. |dS| up to 3e-3 at 0.1 GHz (H-matrix
   5e-3), <= 1e-4 from 1 GHz. One grid pitch for the whole board (0.4 x the longest triangle edge): so graded meshes stay accurate
   (largest / median edge 5: |dS| <= 2e-4) but gain nothing beyond about twice the fine cell: N 7579 (0.6 mm coarse cells) 7.3 s, N 5845 (2 mm) 9.7 s. Tested to
-  N 58 000; plane apertures on one small model only (|dS| 1e-7).
-- `Solver(method="auto")` may pick the H-matrix; `memory_estimate()` then returns None (use `method="dense"` to get it).
+  N 58 000; plane apertures: N 14 373, 6 662 of them in the opening, |dS| <= 2.4e-4 but hardly faster than the H-matrix (184-537 s per
+  frequency: the opening's own block is stored in full).
+- **FFT solver on very uneven meshes runs out of memory**: about 250 bytes per near pair, and every pair within 2.8 x the longest edge is near.
+  N 20 170 with 8 mm cells in open copper and 0.25 mm at the lines: killed at 30 GB (H-matrix 14.5 GB). `"auto"` takes the H-matrix there
+  (more than 15 % of the pairs near); with `method="pfft"` check `mom25d.pfft.near_share(mesh)` first or limit the longest cell.
+- `Solver(method="auto")` may pick the FFT or the H-matrix; `memory_estimate()` then returns None (use `method="dense"` to get it).
 - `FreqInterp` stores dense matrices and is off for H-matrix and aperture models.
 - Dense solves above N ~ 32.8 k (2 N² >= 2^31): scipy's standard wheels have an LP64 LAPACK (32-bit indices), whose
   LU overwrote memory: the process died with an access violation (0xC0000005) and no traceback, at N = 44 431 and

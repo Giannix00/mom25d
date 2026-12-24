@@ -83,6 +83,17 @@ def _lagrange(t, S):
     return out
 
 
+def _pitch(mesh):
+    d = mesh.verts - np.roll(mesh.verts, 1, axis=1)
+    return PFFTOperator.PITCH * float(np.sqrt((d**2).sum(-1)).max())
+
+
+def near_share(mesh):
+    """Share of all triangle pairs that PFFTOperator integrates exactly and stores: grows with the longest edge."""
+    t = cKDTree(mesh.centroid)
+    return t.count_neighbors(t, PFFTOperator.NEAR * _pitch(mesh)) / len(mesh.centroid) ** 2
+
+
 class PFFTOperator(HOperator):
     """HOperator with the far couplings on a grid of `pitch` (m; default PITCH x the longest triangle edge)."""
 
@@ -98,10 +109,7 @@ class PFFTOperator(HOperator):
         if not self.PREC_CHARGE:
             raise ValueError("the pre-corrected FFT operator needs PREC_CHARGE")
         self.S, m = order or self.ORDER, solver.mesh
-        if pitch is None:
-            d = m.verts - np.roll(m.verts, 1, axis=1)
-            pitch = self.PITCH * float(np.sqrt((d**2).sum(-1)).max())
-        self.h, self.workers = float(pitch), workers
+        self.h, self.workers = float(pitch or _pitch(m)), workers
         self.rnear = (near or self.NEAR) * self.h
         # every triangle pair within rnear must belong to a near leaf pair (which are found by edge midpoints)
         off = max(np.linalg.norm(m.edge_mid - m.centroid[t], axis=1).max() for t in (m.tp, m.tm))
