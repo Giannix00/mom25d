@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **New: `mom25d.skeleton`**, a fast direct solver for chip passives (decision 90). `Structure` describes a chip (dielectrics with conductivity, metals
+  of finite thickness as several sheets, via fields, ports between two metals or across a gap within one) and meshes it with quadrilaterals.
+  `SkeletonSolver` solves it by recursive skeletonization with a third-order correction from the residual of the full matrix, and sweeps
+  adaptively with an error estimate. It also takes a `Layout` with via ports. 32 parallel lines of thick metal over a meshed ground (22 161 unknowns) on
+  6 cores: 2.0 s per frequency (dense 258 s), 26 s for a sweep of 200 frequencies; S within 0.004 of the dense solver at 100 GHz, closer on finer
+  meshes. Vias are quasi-static, a warning tells when they are too long for that.
+  Extra `chip` (numba, shapely). Docs `Engine/docs/skeleton.md`, benchmark `Engine/tools/skeleton_bench.py`, example `Models/onchip_inductor`; tests
+  `test_skeleton.py`.
 - **New: `Stackup(bottom="air")`**, no ground plane below the stack (decision 89). The ground is then a meshed metal level like any other, as on a
   chip with its ground plane in a lower metal. All solver methods, full-wave vias and thick metal. What needs the level "gnd" (feed-line ports,
   vias to it, field maps, a shielding box) raises an error. Tests: `test_open_bottom.py`.
