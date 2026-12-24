@@ -54,7 +54,10 @@ mesh = lay.mesh(max_cell=0.5*mm, edge_cell=0.08*mm)
 sol  = Solver(mesh, Substrate(eps_r=3.55, h=0.508*mm, tand=0.0027, sigma=5.8e7))
 res  = sol.sweep(np.linspace(1, 10, 37) * GHz)
 
+res  = sol.sweep(np.linspace(1, 10, 181) * GHz, adaptive=True)   # solves only the points it needs (interpolation error 1e-3)
+
 S50 = res.renormalize(50)          # (F, P, P)
+# coupled feeds: Solver(mesh, stack, pairs=[("P1", "P3"), ...]) -> differential and common mode, res.mixed_mode()
 res.write_touchstone("stub.s2p")   # 50 Ω Touchstone
 res.eeff, res.z0_line              # per-port ε_eff and line impedance vs f
 

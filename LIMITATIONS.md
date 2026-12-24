@@ -25,7 +25,7 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 | **Feed-only** models with plane apertures: Z0 from the line voltage is wrong (D33) | Z0 ~ half the expected value | Z0 from an internal port (reciprocity) or `Solver(z0=)`; gamma is fine |
 | Two pad ports closer than two pad depths | Overlapping pads (shorted ports) | One shared stitched pad for both (mom25d.rfpcb does it) |
 | Feed **fit margin** 4 h measured to the z = 0 ground: with a dummy ground far below a bottom-referenced line (2026-11-24) | "feed line too short or mesh too coarse (0 sample cuts ...)" | `Port(margin=)` from the line's own reference plane; `Solver(v_weight=0)` |
-| No **differential / multimode** ports | — | Single-ended ports + post-processing |
+| **Coupled feed lines** need `Solver(pairs=[...])` (D49): differential + common mode of two equal parallel feeds | Without it: large fit residual (6e-2), S wrong by 0.05-0.3, crosstalk by up to 26 dB for 0.15 mm between 0.5 mm lines | `pairs`; unequal lines or three and more coupled feeds: spread the feeds apart |
 | Delta-gap feeds make a closed resonator; raw currents on unexcited feeds ring (D8) | Unphysical currents on feeds | Plot `matched_currents` / `wave_currents`; ignore feed sections beyond the gaps |
 
 ## Ground, truncation and section models
@@ -81,12 +81,17 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 
 ## Size, memory and run time
 
+- Adaptive sweep (D46): a resonance much narrower than the spacing of the solved points, and not visible at any of them, can be missed: use the default
+  error 1e-3 or smaller, or give more `start` points. Compared with solving every point: 1-7e-3 in |S|, largest at the band
+  edges, because the ports' line data are fitted to fewer points (`error` covers the interpolation only). Long lines need about two points per
+  cycle of the round-trip phase.
 - Dense solve memory ~48 N² bytes (three complex N x N matrices): ~22 k unknowns in 30 GB.
 - H-matrix: memory, not speed, is the gain near N ~ 1e4; measured N = 30 554 (16 ports): 19 GB peak, ~49 min per
   frequency, the per-port GMRES solves dominate (before the new preconditioner of D43, which needs ~10 iterations at low frequency).
-- FFT solver (`method="pfft"`, D43): opt-in, needs numba; no thick metal (to do, see CLAUDE.md open items), shielding box or `vias="full"`. |dS| up to 3e-3 at 0.1 GHz (H-matrix
-  5e-3), <= 1e-4 from 1 GHz. One grid pitch for the whole board (0.4 x the longest triangle edge): not tried on strongly graded meshes. About 45
-  iterations per port at 30 GHz on a 30 x 37 mm board; ports are solved one after the other. Tested to N 28 100; plane apertures on one small model only (|dS| 1e-7).
+- FFT solver (`method="pfft"`, D43): opt-in, needs numba; no shielding box or `vias="full"`. |dS| up to 3e-3 at 0.1 GHz (H-matrix
+  5e-3), <= 1e-4 from 1 GHz. One grid pitch for the whole board (0.4 x the longest triangle edge): so graded meshes stay accurate
+  (largest / median edge 5: |dS| <= 2e-4) but gain nothing beyond about twice the fine cell: N 7579 (0.6 mm coarse cells) 7.3 s, N 5845 (2 mm) 9.7 s. Tested to
+  N 58 000; plane apertures on one small model only (|dS| 1e-7).
 - `Solver(method="auto")` may pick the H-matrix; `memory_estimate()` then returns None (use `method="dense"` to get it).
 - `FreqInterp` stores dense matrices and is off for H-matrix and aperture models.
 - Dense solves above N ~ 32.8 k (2 N² >= 2^31): scipy's standard wheels have an LP64 LAPACK (32-bit indices), whose
@@ -110,5 +115,5 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 ## Not modelled at all
 
 Board edges; enclosures other than a rectangular box; part bodies; soldermask conformity on thick copper (a cover layer only); copper
-roughness; differential / multimode ports; magnetic materials; nonlinear or active devices (only as S-parameter
+roughness; coupled ports other than symmetric pairs; magnetic materials; nonlinear or active devices (only as S-parameter
 blocks); thermal effects.

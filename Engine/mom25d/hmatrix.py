@@ -582,11 +582,12 @@ class HOperator:
 
     # --------------------------------------------------------------- solve
     def matvec(self, x):
+        """Z x, x (N,) or (N, k)."""
         nb = self.nb
         xb, xx = x[:nb], x[nb:]
-        yb = self.near @ xb
+        yb = _fast.csr_dot(self.near, xb)
         if getattr(self, "fard", None) is not None:
-            yb += self.fard @ xb + self.fard.T @ xb
+            yb += _fast.csr_dot(self.fard, xb) + self.fard.T @ xb
         for R, C, U, Vv in self.lowrank:
             if Vv is None:  # dense block (older operators)
                 yb[R] += U @ xb[C]
@@ -659,39 +660,28 @@ class HOperator:
             self.stats["precond"] = f"{kind} {time.time() - t:.1f}s ({Pm.nnz / 1e6:.1f} M nnz)"
         return self._prec
 
-    def solve(self, B, rtol=1e-6, maxiter=3):
-        """Z^-1 B (columns of B) by preconditioned GMRES (restart 200, at most
-        maxiter restarts: 600 iterations by default). Columns normally take
-        30-120 iterations; one that stalls just above rtol (seen: 1.6e-6 after
-        2936 iterations, 18 min at N 3.2e4) is accepted if its true residual
-        is within the H-matrix accuracy, else it raises."""
-        N = self.N
-        A = spla.LinearOperator((N, N), matvec=self.matvec, dtype=complex)
-        M = spla.LinearOperator((N, N), matvec=self._preconditioner(), dtype=complex)
-        B = np.asarray(B, complex)
-        X = np.zeros_like(B)
-        its = []
-        for k in range(B.shape[1]):
-            n_it = [0]
+    BLOCK = 16  # right-hand sides solved together
 
-            def cb(_):
-                n_it[0] += 1
-            x, info = spla.gmres(A, B[:, k], M=M, rtol=rtol, restart=200, maxiter=maxiter,
-                                 callback=cb, callback_type="pr_norm")
-            if info > 0:
-                # the H-matrix itself is only accurate to ~self.tol: accept a solution
-                # whose true residual reaches that, with a warning
-                r = np.linalg.norm(self.matvec(x) - B[:, k]) / np.linalg.norm(B[:, k])
-                if r > self.ACCEPT * self.tol:
-                    raise RuntimeError(f"GMRES did not converge ({n_it[0]} iterations, rhs {k}, "
-                                       f"residual {r:.1e})")
-                warnings.warn(f"GMRES stopped at residual {r:.1e} (target {rtol:g}) after {n_it[0]} "
-                              f"iterations, rhs {k}: accepted (H-matrix tolerance {self.tol:g})",
-                              RuntimeWarning, stacklevel=2)
-            X[:, k] = x
-            its.append(n_it[0])
+    def solve(self, B, rtol=1e-6, maxiter=600):
+        """Z^-1 B (columns of B) by preconditioned block GMRES (blockgmres.py), BLOCK columns together, at most maxiter
+        steps. A column that stalls just above rtol is accepted, with a warning, if its residual is within the operator's own
+        accuracy, else it raises."""
+        from .blockgmres import block_gmres
+
+        B = np.asarray(B, complex)
+        X, prec, its = np.empty_like(B), self._preconditioner(), []
+        for k in range(0, B.shape[1], self.BLOCK):
+            b = B[:, k:k + self.BLOCK]
+            X[:, k:k + self.BLOCK], res, n = block_gmres(self.matvec, b, prec, rtol, maxiter)
+            if res.max() > self.ACCEPT * self.tol:
+                raise RuntimeError(f"GMRES did not converge ({n.max()} iterations, rhs {k + int(res.argmax())}, "
+                                   f"residual {res.max():.1e})")
+            if res.max() > rtol:
+                warnings.warn(f"GMRES stopped at residual {res.max():.1e} (target {rtol:g}) after {n.max()} iterations: "
+                              f"accepted (operator tolerance {self.tol:g})", RuntimeWarning, stacklevel=2)
+            its += [int(i) for i in n]
             if self.verbose:
-                print(f"    GMRES rhs {k + 1}/{B.shape[1]}: {n_it[0]} iterations", flush=True)
+                print(f"    GMRES rhs {k + 1}-{k + b.shape[1]} of {B.shape[1]}: {n.max()} iterations", flush=True)
         self.stats["gmres_iterations"] = its
         return X
 
