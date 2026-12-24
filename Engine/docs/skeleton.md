@@ -60,11 +60,12 @@ print(result.error, result.reason, len(result.solved))
 - **Metals.** What belongs together is one metal. Two metals must not touch or
   overlap in height. Gaps within a metal below 0.1 um are closed.
 - **Sheets.** A thick metal becomes several sheets, see below: two by default,
-  one for a ground plane. Take `sheets=4` for metals of 2 um to 3 um, or six
-  where the loss matters: for a line of 4 um x 3 um it is then within 1 % up to
-  10 GHz and 9 % up to 100 GHz (twelve sheets as the reference), with four
-  within 6 %. One sheet is enough only for metals much thinner than their width
-  and than the distance to the metal below; a warning says so otherwise.
+  one for a ground plane. Take `sheets=4` for metals of 1 um to 4 um. The loss
+  of lines 2 um to 12 um wide and 3 um thick is then within 15 % of that of the
+  exact cross-section up to 100 GHz (7 % on average), the phase constant within
+  1 %. Six sheets are better only up to 10 GHz, see "Accuracy". One sheet is
+  enough only for metals much thinner than their width and than the distance to
+  the metal below; a warning says so otherwise.
 - **Ground.** `ground=True` gives a metal fine cells only below the others.
   Use it for every plane that is hundreds of micrometres wide: without it, the
   mesher puts few points into such metal (and warns).
@@ -108,7 +109,11 @@ Three errors add up, and only the first two are controlled by the program:
    was 0.01 at `accuracy=1e-3`.
 3. *Mesh and sheets*: how well the cells represent the structure. Halve the
    cells once per kind of structure and compare. For thick metal at small gaps
-   this is the largest of the three.
+   this is the largest of the three. More sheets are no way to check the loss:
+   with six it is within 9 % up to 10 GHz (2.5 % on average), but at 100 GHz
+   that of a line 12 um wide is 32 % too high, whether its cells are up to 8 um
+   or up to 5 um wide. The current of the inner sheets fades within a skin depth
+   of the edge, and the cells do not grow gradually enough to follow it.
 
 `chip.solve_dense(mesh, freqs)` runs `mom25d.Solver` on the same mesh. The two
 differ by some 1e-3 because the fast solver uses quadrilaterals where the dense
@@ -194,7 +199,7 @@ of a few micrometres.
   temperature. Metals with a slope or a conformal passivation are not modelled.
 - Sheets are fitted to conductors with a rectangular cross-section. For a pair
   of lines at a gap smaller than the metal thickness, the capacitance may be
-  off by several per cent.
+  off by several per cent, and so may the inductance at low frequencies.
 - Capacitors with a film much thinner than their cells and a small margin of the
   larger plate need a finer mesh, see "Accuracy".
 - Vias are filaments with the inductance of a round barrel. The current in wide
