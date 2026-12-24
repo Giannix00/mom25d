@@ -128,3 +128,48 @@ def test_two_levels_apart(plane):
     a, b = (Solver(m, st, verbose=False, method=k).sweep([1e9, 10e9], interp=None).S for k in ("dense", "pfft"))
     assert np.abs(a - b).max() < 3e-4
     assert (np.abs(a[:, 0, 2]).max() == 0) == plane
+
+
+def test_uneven_mesh(monkeypatch):
+    """Triangles many times larger than the grid cell are cut up for the grid (decision 51); it does not follow the longest edge."""
+    from mom25d import pfft
+
+    lay = Layout()
+    lay.add_rect(-4 * mm, -W / 2, 4 * mm, W / 2)
+    lay.add_rect(-4 * mm, W / 2 + 0.3 * mm, 4 * mm, 7 * mm)
+    for n, x, d in (("1", -4 * mm, "-x"), ("2", 4 * mm, "+x")):
+        lay.add_port(n, (x, 0), d, W, 5 * mm)
+    m = lay.mesh(3 * mm, 0.1 * mm, kind="tri", size=lambda p: 0.2 * mm + 0.6 * np.maximum(0, p[:, 1] - W / 2 - 0.3 * mm))
+    longest = pfft._extent(m, 1.0)[0].max()
+    f = [1e9, 10e9, 25e9]
+    a = Solver(m, SUB, verbose=False, method="dense").sweep(f, interp=None).S
+    for cell in (None, longest / 8):
+        if cell:
+            monkeypatch.setattr(pfft, "cell_size", lambda mesh: cell)
+        s = Solver(m, SUB, verbose=False, method="pfft")
+        assert np.abs(a - s.sweep(f, interp=None).S).max() < 5e-4
+        assert s._hop.cell < longest * 0.7
+        assert s._hop.tsize.max() > 1.4 * s._hop.cell
+
+
+def test_even_mesh_keeps_longest_edge():
+    from mom25d import pfft
+
+    lay = Layout()
+    lay.add_rect(0, 0, 6 * mm, 4 * mm)
+    m = lay.mesh(0.3 * mm, 0.3 * mm, kind="tri")
+    d = pfft._extent(m, 1.0)[0]
+    assert np.median(d) <= pfft.cell_size(m) <= d.max()
+    assert 0 < pfft.near_share(m) <= 1
+
+
+@pytest.mark.parametrize("d", [0.0, 0.1 * mm])
+def test_compiled_potential_integrals(d):
+    """The compiled 1/R integrals against the numpy ones, also at vertices, on edges and inside."""
+    from mom25d import integrals
+
+    V = gcpw(2 * mm).verts[:60]
+    r = np.concatenate([V[:9].reshape(-1, 2), 0.5 * (V[:9, 0] + V[:9, 1]), V[:9].mean(1), V[-9:].mean(1)])
+    for a, b in zip(integrals.potential_integrals(V, r, d), integrals._potential_integrals(V, r, d)):
+        assert np.isfinite(a).all()
+        assert np.abs(a - b).max() < 1e-12 * np.abs(b).max()

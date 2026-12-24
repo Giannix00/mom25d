@@ -201,7 +201,7 @@ class HOperator:
         # cluster tree / block partition over the RWG unknowns
         pos = np.c_[m.edge_mid, solver.zl[m.edge_layer]]
         nodes = []
-        root = _tree(np.arange(nb), pos, self.bsize, leaf, nodes)
+        root = self._root(pos, leaf, nodes)
         far, near = [], []
         self._split(root, eta, far, near)
         seen, self.far = set(), []
@@ -220,6 +220,9 @@ class HOperator:
         if verbose:
             print(f"  {self.NAME}: {len(nodes)} clusters, {len(self.far)} far blocks, "
                   f"{len(near)} near leaf pairs, setup {time.time() - t0:.1f}s")
+
+    def _root(self, pos, leaf, nodes):
+        return _tree(np.arange(self.nb), pos, self.bsize, leaf, nodes)
 
     def _split(self, root, eta, far, near):
         _partition(root, root, eta, far, near)
