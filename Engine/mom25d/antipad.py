@@ -235,7 +235,7 @@ class FrillModel:
     def blocks(self, greens, omega):
         """C (N_J x nf) and F = jw C_ff (nf x nf) at one frequency."""
         sol, st, m = self.solver, self.solver.stack, self.solver.mesh
-        geom = sol.geometry()
+        geom = sol.via_geometry()
         nb, nv, nf = m.n_basis, m.n_vias, self.nf
         k0 = omega / C0
         C = np.zeros((nb + nv, nf), complex)

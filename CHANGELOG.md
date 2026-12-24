@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Full-wave vias in the FFT and H-matrix solvers** (decision 52): `Solver(vias="full")`, with `Mesh.split_barrels(4)`, works with every method and
+  large models no longer have to use the default vias. Costs little: N 20 914 with 992 via pieces 28-45 s per frequency and 5.3 GB (default vias 24-33 s,
+  4.7 GB). S equal to the dense solver to 4e-5 (up to N 12 529). `"auto"` now chooses the method for them as for other models (before: always dense).
+  Results with `vias="full"` change by up to 2e-4 at 30 GHz (finer integration of the via field). The default via model is unchanged.
 - **FFT solver: uneven meshes** (decision 51). The grid no longer follows the longest cell edge, so boards with large cells in open copper need far
   less memory and time: N 20 170 with 8 mm cells ran out of memory at 30 GB, now 4.6 GB and 31-51 s per frequency (H-matrix 14.5 GB, 138-297 s);
   N 12 028 11.6 -> 2.7 GB. `"auto"` now takes the FFT for these as well. S changes by up to about 2e-4.
@@ -10,7 +14,7 @@
   three times the longest cell edge. Since `"auto"` takes the FFT for large models, such boards above 7000 unknowns failed. No wrong results.
 - **`Solver(method="auto")`, the default, now takes the FFT solver for large models** (decision 50): above 7000 unknowns or when a dense Z does not
   fit in memory, where it took the H-matrix. Up to 14x faster per frequency and usually less memory; S differs by up to about 2e-4.
-  The H-matrix stays without numba and where too many couplings are near. Boxes and full-wave vias: dense as before.
+  The H-matrix stays without numba and where too many couplings are near. Boxes: dense as before.
   To keep the old choice: `method="hmatrix"`.
 - **New: adaptive frequency sweep** `sweep(freqs, adaptive=True)` (decision 46), any solver method: solves a few of the frequencies, fits a rational
   function through S and stops when it predicts new points to 1e-3 (or `adaptive=<error>`). Notch filter 12 of 191 points, coupled
@@ -45,7 +49,7 @@
   kernels (coupling to the traces, waves, barrel charge); `Mesh.split_barrels(4)`: four filaments per barrel, so the
   current may differ round it. Use both together. Shunt via under a through line, eps_r 3.66: the inductance
   falls with frequency and lies between two openEMS meshes at 3.75-12.75 GHz, where the default rises (16-35 % too high at
-  12.75 GHz). Dense solver only; no box or
+  12.75 GHz). No box or
   thick metal. Vias through antipads: all filaments of a barrel share its frill, and the barrel charge between planes is
   included. The default is unchanged.
 

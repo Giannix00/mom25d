@@ -140,3 +140,39 @@ def test_split_barrels_refuses_what_it_cannot_do():
     lay.add_via_port("V", k)
     with pytest.raises(NotImplementedError):
         lay.mesh(0.25 * mm).split_barrels()
+
+
+@pytest.mark.parametrize("method", ["pfft", "hmatrix"])
+@pytest.mark.parametrize("case", ["traces", "antipads"])
+def test_compressed_solvers_match_dense(case, method):
+    """The linear functions as unknowns of the operator (decision 52) against their elimination in the dense solver: vias between
+    traces and ground, and pieces of a caged via that only meet antipads."""
+    pytest.importorskip("triangle")
+    pytest.importorskip("numba")
+    f = np.array([1, 10, 30]) * GHz
+    if case == "antipads":
+        s, _ = caged(3, f[1:2])
+        m, st = s.mesh, s.stack
+    else:
+        lay = Layout()
+        lay.add_rect(-3 * mm, -W / 2, 3 * mm, W / 2)
+        lay.add_rect(-3 * mm, W / 2 + 0.2 * mm, 3 * mm, W / 2 + 1.2 * mm)
+        for x in (-2, 0, 2):
+            lay.add_via(x * mm, W / 2 + 0.7 * mm, drill=0.3 * mm)
+        lay.add_via(0, 0, drill=0.2 * mm)
+        lay.add_port("P1", (-3 * mm, 0), "-x", W, 6 * mm)
+        lay.add_port("P2", (3 * mm, 0), "+x", W, 6 * mm)
+        m, st = lay.mesh(0.4 * mm, 0.08 * mm, kind="tri").split_barrels(4), Stackup([Dielectric(H, 3.66, 0.0037)], {"top": 1})
+    a, b = (Solver(m, st, verbose=False, method=k, vias="full") for k in ("dense", method))
+    assert np.abs(a.sweep(f, interp=None).renormalize(50) - b.sweep(f, interp=None).renormalize(50)).max() < 3e-4
+    assert b._hop.nl_via and max(b._hop.stats["gmres_iterations"]) < 30
+
+
+def test_auto_method_with_full_wave_vias(monkeypatch):
+    pytest.importorskip("triangle")
+    pytest.importorskip("numba")
+    s, _ = caged(3, [10 * GHz])
+    assert s.method == "dense"
+    monkeypatch.setattr(Solver, "HMATRIX_N", 100)
+    monkeypatch.setattr(Solver, "AUTO_NEAR", 1.0)
+    assert Solver(s.mesh, s.stack, verbose=False, vias="full").method == "pfft"

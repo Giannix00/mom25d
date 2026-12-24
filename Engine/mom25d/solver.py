@@ -930,7 +930,7 @@ class Solver:
                     the strong couplings (0.3 there).
         vias      : "quasi-static" (default) or "full": full-wave vertical
                     via currents, coupled to the traces and varying linearly
-                    along each segment (viawave.py); dense solver only.
+                    along each segment (viawave.py).
         tand_floor : opt-in (default None): loss tangent given to every
                     dielectric when ALL of them are lossless and the layout
                     has lumped gaps or internal ports. Internal-port results
@@ -948,9 +948,6 @@ class Solver:
         self.vias_full = vias == "full" and bool(getattr(mesh, "n_vias", 0))
         self._wave = None
         if self.vias_full:
-            if method in ("hmatrix", "pfft"):
-                raise NotImplementedError("vias='full': dense solver only")
-            method = "dense"
             if getattr(mesh, "box", None) is not None or getattr(mesh, "n_walls", 0):
                 raise NotImplementedError("vias='full' with a shielding box or thick metal")
         self.mesh = mesh
@@ -1158,6 +1155,10 @@ class Solver:
             self._geom = AssemblyGeometry(self.mesh, zl=self.zl, via_z=via_z, section=section,
                                           walls=self._walls)
         return self._geom
+
+    def via_geometry(self):
+        """Geometry with the via data; not the pair integrals of the whole mesh when a compressed operator is in use."""
+        return self.geometry() if self._hop is None else self._hop.geom
 
     def impedance(self, freq, greens=None):
         """The MoM impedance matrix at freq (with antipad frill rows/columns

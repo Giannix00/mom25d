@@ -117,6 +117,27 @@ if _fast.ENABLED:
                     val[p] = z
 
     @nb.njit(parallel=True, cache=True)
+    def _point_values(tri, q, org, box, wptr, lev, W, porg, pw, fn, T):
+        """Grid value of the coupling between triangle tri[j] (_Sources data) and both functions of the point source q[j] (nodes
+        porg, weights pw (S, S)); T (level, function, nx, ny): kernels by absolute node offset."""
+        S = pw.shape[1]
+        out = np.zeros((tri.size, 2), np.complex128)
+        for j in nb.prange(tri.size):
+            t, p = tri[j], q[j]
+            k = wptr[t]
+            for a in range(box[t, 0]):
+                for b in range(box[t, 1]):
+                    for c in range(S):
+                        dx = abs(org[t, 0] + a - porg[p, 0] - c)
+                        for d in range(S):
+                            dy = abs(org[t, 1] + b - porg[p, 1] - d)
+                            w = W[k, 0] * pw[p, c, d]
+                            out[j, 0] += w * T[lev[t], fn[p, 0], dx, dy]
+                            out[j, 1] += w * T[lev[t], fn[p, 1], dx, dy]
+                    k += 1
+        return out
+
+    @nb.njit(parallel=True, cache=True)
     def _take_out(indptr, indices, data, mirror, box, val, scale):
         size = box[:, 0] * box[:, 1]
         for i in nb.prange(indptr.size - 1):
@@ -379,8 +400,81 @@ class PFFTOperator(HOperator):
             self.PA = (self.PA @ self.Rw).tocsr()
         self.V = self._sources(np.arange(g.nt)[:, None], self.tlev, lambda i, c, P: np.ones(P.shape[:2] + (1,)), 1)
         self.PV = self.V.projector(self.shape, self.nl)
+        self.nk = self.nl  # planes of the charge grid: metal levels, then the via functions' kernels
+        if self.wave is not None:
+            self._wave_setup()
         self.PAT, self.PVT, self.divT = self.PA.T.tocsr(), self.PV.T.tocsr(), self.div.T.tocsr()
         self.fshape = tuple(sfft.next_fast_len(2 * k - 1) for k in self.shape)
+
+    def _wave_setup(self):
+        """Full-wave via functions as further `charges` of the grid: each is a point source on planes of its own (one per
+        section, span and local function), seen at the metal levels through the D kernels of viawave.py."""
+        w, m, S, (nx, ny), nt, nv = self.wave, self.solver.mesh, self.S, self.shape, self.geom.nt, self.geom.nv
+        t = (w.xy - self.o) / self.h
+        org = np.floor(t).astype(np.int64) - (S // 2 - 1)
+        L = [_lagrange(t[:, d] - org[:, d], S) for d in (0, 1)]
+        self.vorg, self.vw = org, L[0][:, :, None] * L[1][:, None, :]
+        col = -np.ones(nv, int)  # column of a segment's linear function
+        col[self.lin] = nv + np.arange(self.lin.size)
+        node = ((org[:, :1, None] + np.arange(S)[None, :, None]) * ny + org[:, 1:, None] + np.arange(S)[None, None, :]).reshape(nv, -1)
+        W = self.vw.reshape(nv, -1)
+        tree = cKDTree(m.centroid)
+        big = [tree] if not self.ext.any() else [cKDTree(m.centroid[self.ext == 0]), cKDTree(m.centroid[self.ext > 0])]
+        idx = [np.arange(nt)] if len(big) == 1 else [np.nonzero(self.ext == 0)[0], np.nonzero(self.ext > 0)[0]]
+        self.planes, self.vpairs, r, c, v, n = [], {}, [], [], [], 0
+        for s, (spans, rows) in w.pieces.items():
+            lev = [x for _, x in w.section_levels(s)]
+            if not lev:
+                continue
+            seg, fn, co = w.piece_data(s)
+            self.planes.append((s, n, 2 * len(spans)))
+            for a, (cols, cf) in enumerate(((seg, np.ones(seg.size)), (col[seg], co[:, 0]), (col[seg], co[:, 1]))):
+                ok = np.nonzero(cols >= 0)[0]
+                f = fn[ok, 1 if a == 2 else 0]
+                r.append((node[seg[ok]] + (n + f)[:, None] * nx * ny).ravel())
+                c.append(np.repeat(cols[ok], S * S))
+                v.append((W[seg[ok]] * cf[ok, None]).ravel())
+            n += 2 * len(spans)
+            # pairs of a triangle and a piece that are integrated exactly
+            T, Q = [], []
+            for tr, ix in zip(big, idx):
+                hit = tr.query_ball_point(w.xy[seg], self.rnear + self.ext[ix].max())
+                Q.append(np.repeat(np.arange(seg.size), [len(x) for x in hit]))
+                T.append(ix[np.concatenate(hit).astype(np.int64)])
+            T, Q = np.concatenate(T), np.concatenate(Q)
+            ok = (np.hypot(*(m.centroid[T] - w.xy[seg[Q]]).T) <= self.rnear + self.ext[T]) & np.isin(m.tri_layer[T], lev)
+            self.vpairs[s] = T[ok], Q[ok]
+        nve = self.nv
+        PW = sp.csr_matrix((np.concatenate(v), (np.concatenate(r), np.concatenate(c))), shape=(n * nx * ny, nve))
+        self.nk = self.nl + n
+        self.PV = sp.block_diag([self.PV, PW], format="csr")
+        self.div = sp.vstack([self.div, sp.hstack([sp.csr_matrix((nve, self.nb)), sp.identity(nve)])]).tocsr()
+
+    def _wave_blocks(self, greens, IVpad, zs):
+        KK = self.wave.kernels(greens.freq)
+        nv = self.geom.nv
+        return np.zeros((2 * nv, self.nb), complex), self.wave.own(greens, KK, zs)
+
+    def _wave_near(self, TV):
+        """Near pairs of triangles and via functions: (exact - grid, exact) (nt, nve)."""
+        w, nv, V = self.wave, self.geom.nv, self.V
+        col = -np.ones(nv, int)
+        col[self.lin] = nv + np.arange(self.lin.size)
+        r, c, d, e = [], [], [], []
+        for s, n, nf in self.planes:
+            tri, q = self.vpairs[s]
+            seg, fn, co = w.piece_data(s)
+            x = w.local_fields(s, tri, q)
+            y = x - _point_values(tri, q, V.org, V.box, V.wptr, V.lev, V.W, self.vorg[seg], self.vw[seg], fn,
+                                  np.ascontiguousarray(TV[:self.nl, self.nl + n:self.nl + n + nf]))
+            k = col[seg[q]]
+            ok = k >= 0
+            r += [tri, tri[ok]]
+            c += [seg[q], k[ok]]
+            for out, z in ((d, y), (e, x)):
+                out += [z[:, 0], (co[q, 0] * z[:, 0] + co[q, 1] * z[:, 1])[ok]]
+        ij, sh = (np.concatenate(r), np.concatenate(c)), (self.geom.nt, self.nv)
+        return tuple(sp.csr_matrix((np.concatenate(x), ij), shape=sh) for x in (d, e))
 
     @staticmethod
     def _correct(M, src, T, scale):
@@ -399,7 +493,9 @@ class PFFTOperator(HOperator):
         ptr, ind = self._K
         assert self.Kc.nnz == ind.size
         self.Kc.sort_indices()
-        super()._charge_done(sp.csr_matrix((np.where(self._keep, self.Kc.data, 0), ind, ptr), shape=K.shape), inv_jwe)
+        self._Kp = sp.csr_matrix((np.where(self._keep, self.Kc.data, 0), ind, ptr), shape=K.shape)
+        if self.wave is None:  # else after _wave_near
+            super()._charge_done(self._Kp, inv_jwe)
 
     def _wall_matrix(self, omega, zs):
         """Vertical-current part of the side walls, as in HOperator.assemble."""
@@ -435,10 +531,17 @@ class PFFTOperator(HOperator):
                 pr = greens.pair(i, j)
                 if not getattr(pr, "zero", False):
                     TA[i, j], TV[i, j] = pr.gA(r), pr.gV(r)
+        if self.wave is not None:
+            nk = self.nk
+            TV = np.pad(TV, ((0, nk - nl), (0, nk - nl), (0, 0), (0, 0)))
+            for s, n, nf in self.planes:
+                for i, lev in self.wave.section_levels(s):
+                    for f in range(nf):
+                        TV[lev, nl + n + f] = TV[nl + n + f, lev] = self.wave.secs[s].D(f, i, r)
         fx, fy = self.fshape
 
         def spec(T):
-            c = np.zeros((nl, nl, fx, fy), complex)
+            c = np.zeros(T.shape[:2] + (fx, fy), complex)
             ix, iy = np.r_[0:nx, fx - nx + 1:fx], np.r_[0:ny, fy - ny + 1:fy]
             jx, jy = np.r_[0:nx, nx - 1:0:-1], np.r_[0:ny, ny - 1:0:-1]
             c[:, :, ix[:, None], iy[None, :]] = T[:, :, jx[:, None], jy[None, :]]
@@ -448,7 +551,14 @@ class PFFTOperator(HOperator):
         self.near_full = self.near.copy() if Zw is None else self.near + Zw  # for the preconditioner
         self.near.sort_indices()
         self._correct(self.near, self.A, TA, jwmu)
-        self._correct(self.Kc, self.V, TV, 1 + 0j)
+        self._correct(self.Kc, self.V, TV[:nl, :nl], 1 + 0j)
+        if self.wave is not None:
+            D, E = self._wave_near(TV)
+            keep = self._via_kept()[E.nonzero()]
+            i, j = E.nonzero()
+            E = sp.csr_matrix((np.asarray(E[i, j]).ravel()[keep], (i[keep], j[keep])), shape=E.shape)
+            HOperator._charge_done(self, sp.bmat([[self._Kp, E], [E.T, None]], format="csr"), self.inv_jwe)
+            self.Kc = sp.bmat([[self.Kc, D], [D.T, None]], format="csr")
         if Zw is not None:
             E = self._wall_pairs(self.near)
             self._correct(E, self.A, TA, jwmu)
@@ -470,7 +580,7 @@ class PFFTOperator(HOperator):
 
     def _grid(self, P, PT, G, x):
         """PT G P x, x (n,) or (n, k): the grid part of a product."""
-        nl, (nx, ny) = self.nl, self.shape
+        nl, (nx, ny) = len(G), self.shape
         k = x.shape[1:]
         f = np.ascontiguousarray((P @ x).T).reshape(-1, nl, nx, ny)
         f = sfft.fft2(f, s=self.fshape, workers=self.workers)
