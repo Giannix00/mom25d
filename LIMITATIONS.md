@@ -43,7 +43,7 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 |---|---|---|
 | Rectangular, and the walls run through **every** layer | A cover standing on L1 is not this: below L1 the real board goes on | Use it where the ground under the cover walls is stitched densely; other shapes need a 3-D solver |
 | Box-wall ports include the gap's shunt capacitance, which grows slowly as the mesh is refined | A matched line looks 10 % too long electrically | De-embed with two line lengths, or use feed ports inside the box |
-| **Default vias under or beside a line**: one uniform quasi-static current per via (D41) | Shunt via (0.3 mm, 0.254 mm of eps_r 3.66): inductance 16-35 % above openEMS at 12.75 GHz, 11-19 % below it in air | `m.split_barrels(4)` and `Solver(vias="full")` together (dense only; not in a box or with thick metal) |
+| **Default vias under or beside a line**: one uniform quasi-static current per via (D41) | Shunt via (0.3 mm, 0.254 mm of eps_r 3.66): inductance 16-35 % above openEMS at 12.75 GHz, 11-19 % below it in air | `m.split_barrels(4)` and `Solver(vias="full")` together (any solver since D52; not in a box or with thick metal) |
 | **Vias in a box**: the published curve (arXiv:2605.18492 Fig. 10) is not reproduced | S21 at 1 GHz -35 dB, paper -57 dB | openEMS of the same geometry agrees with mom25d (S21 1.0 dB rms, 1.8 dB max, 1-4 GHz; `Models/boxed_filter/crosscheck`), not with the paper |
 | Side walls, cover and floor losses: only the floor's (`ground_loss`) | Q of box modes too high | — |
 | Dense solver, no FreqInterp, no antipads / plane openings / thick metal | NotImplementedError | — |
@@ -88,9 +88,8 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 - Dense solve memory ~48 N² bytes (three complex N x N matrices): ~22 k unknowns in 30 GB.
 - H-matrix: memory, not speed, is the gain near N ~ 1e4; measured N = 30 554 (16 ports): 19 GB peak, ~49 min per
   frequency, the per-port GMRES solves dominate (before the new preconditioner of D43, which needs ~10 iterations at low frequency).
-- FFT solver (`method="pfft"`, D43; `"auto"` takes it above 7000 unknowns, D50): needs numba; no shielding box or `vias="full"`. |dS| up to 3e-3 at 0.1 GHz (H-matrix
-  5e-3), <= 1e-4 from 1 GHz. One grid pitch for the whole board (0.4 x the longest triangle edge): so graded meshes stay accurate
-  (largest / median edge 5: |dS| <= 2e-4) but gain nothing beyond about twice the fine cell: N 7579 (0.6 mm coarse cells) 7.3 s, N 5845 (2 mm) 9.7 s. Tested to
+- FFT solver (`method="pfft"`, D43; `"auto"` takes it above 7000 unknowns, D50): needs numba; no shielding box. |dS| up to 3e-3 at 0.1 GHz (H-matrix
+  5e-3), <= 1e-4 from 1 GHz. Tested to
   N 58 000; plane apertures: N 14 373, 6 662 of them in the opening, |dS| <= 2.4e-4 but hardly faster than the H-matrix (184-537 s per
   frequency: the opening's own block is stored in full).
 - FFT solver: memory follows the near pairs of triangles, measured 2.0-4.7 GB for 1.3-3.6 million (N 8 000 - 23 000, uneven meshes, D51).

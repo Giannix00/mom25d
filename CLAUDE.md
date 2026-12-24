@@ -943,6 +943,19 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Low frequency, N 8380 against dense at 0.1 / 0.3 / 1 GHz: 4.5e-4 / 1.1e-4 / 3.1e-5 (H-matrix 8.5e-5 / 1.3e-5 / 3.4e-6).
     - Plane opening (N 14 373) and printed filter (N 11 136): |dS| to the H-matrix <= 2.3e-4 (as before) and 4.7e-5.
     - `near_share` is 1-4 % on all of these, so `"auto"` takes the FFT; `AUTO_NEAR` stays as a guard.
+52. **Full-wave vias in the FFT and H-matrix solvers** (2026-12-24, `hmatrix.py`, `pfft.py`, `viawave.py`; test `test_compressed_solvers_match_dense`).
+    Asked for by an amplifier footprint whose coupling was 15-27 dB too high with the default vias; those give the same wrong answer in every solver.
+    - The linear current function of each segment is an unknown of the operator (after the pulses, `nl_via`); `solve` adds and removes it. The dense
+      solver eliminates it: the Schur update is a full matrix.
+    - FFT: a via function is one more kind of `charge`: a point source on grid planes of its own (one per section, span and local function), seen by the
+      triangles through the D kernels; near pairs exact. Charge space = triangles + via functions, the rest of the operator is unchanged. Via-via
+      kernels stay a dense block. The D kernels fall off like 1 / distance only, so a cut-off is not possible; stored in full they made N 20 914 3x slower.
+    - The preconditioner needs the via fields on the triangles near each via (`_via_kept`), else GMRES breaks down on caged vias.
+    - `local_fields`: 7-point rule up to 12 triangle sizes (one point beyond 4 gave |dS| 2e-4 at 30 GHz, in the dense solver too).
+    - |dS| to dense: amplifier footprint (N 5668, 184 pieces) FFT 1e-6, H-matrix 2e-6; board with 122 vias in 4 filaments (N 9237) 6e-6 / 1.9e-5 / 2.9e-5 at
+      5 / 1 / 30 GHz; N 12 529 (668 pieces) 6e-6 / 2.2e-5 / 3.8e-5, 18-25 s and 2.9 GB against 62-71 s and 7.2 GB dense.
+    - s per frequency at 1 / 30 GHz and peak memory, full against default vias, same mesh: N 20 914 28 / 45 s, 5.3 GB against 24 / 33 s, 4.7 GB;
+      N 23 895 (884 pieces) 31 / 53 s, 5.3 GB against 36 / 53 s, 4.7 GB.
 
 ## Validation baseline (keep these numbers when changing things)
 

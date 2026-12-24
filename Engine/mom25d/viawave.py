@@ -29,8 +29,10 @@ tails are taken out in closed form. Spatial arguments: axis to axis, at least th
 Antipads: the plate current of a linear function (barrel charge between two planes, part of the capacitance of a caged via)
 enters the frill equations in frill_columns; the uniform part is antipad.FrillModel's.
 
-Not covered: segments through a plane aperture (decision 36, still quasi-static), thick-metal side walls, a shielding box,
-the compressed solver.
+Not covered: segments through a plane aperture (decision 36, still quasi-static), thick-metal side walls, a shielding box.
+
+The H-matrix and FFT solvers (decision 52) keep the linear functions as unknowns of their own instead of
+eliminating them; the FFT solver has the D kernels on its grid (pfft.py).
 """
 
 import numpy as np
@@ -203,10 +205,10 @@ class SectionKernels:
 class ViaWave:
     """Via rows of Z with full-wave vertical currents for one solver (geometry part reused over frequency)."""
 
-    def __init__(self, solver):
+    def __init__(self, solver, geom=None):
         self.st = st = solver.stack
         m = self.mesh = solver.mesh
-        self.geom = geom = solver.geometry()
+        self.geom = geom = geom or solver.geometry()
         self.rho_max = solver.rho_max
         nv = geom.nv
         op = np.zeros(nv, bool) if geom.via_open is None else np.asarray(geom.via_open, bool)
@@ -236,21 +238,17 @@ class ViaWave:
         self.qw = TRI7_W[None, :] * m.area[:, None]
         self.size = geom.size
 
-    def blocks(self, freq):
-        """ID (nt, 2 nv): Int over each triangle of the D kernels (pulse, then linear functions), KK (2 nv, 2 nv)."""
-        geom, m, st = self.geom, self.mesh, self.st
-        nv = geom.nv
-        ID = np.zeros((geom.nt, 2 * nv), complex)
+    def kernels(self, freq):
+        """Kernels of every section at one frequency (self.secs); KK (2 nv, 2 nv): pulses, then linear functions."""
+        nv = self.geom.nv
         KK = np.zeros((2 * nv, 2 * nv), complex)
         d0 = np.linalg.norm(self.xy[:, None] - self.xy[None], axis=-1)
         rr = np.maximum(d0, np.maximum(self.rad[:, None], self.rad[None, :]))
         self.secs = {}
         for s, (spans, rows) in self.pieces.items():
-            sec = SectionKernels(freq, st.section_stack(s), spans, self.rho_max)
+            sec = SectionKernels(freq, self.st.section_stack(s), spans, self.rho_max)
             self.secs[s] = sec
-            seg = np.array([r[0] for r in rows])
-            fn = np.array([[2 * r[1], 2 * r[1] + 1] for r in rows])  # local p, l
-            co = np.array([[r[2], r[3]] for r in rows])
+            seg, fn, co = self.piece_data(s)
             r = rr[np.ix_(seg, seg)]
             Kl = [[sec.K(fn[:, None, a], fn[None, :, b], r) for b in range(2)] for a in range(2)]
             KK[np.ix_(seg, seg)] += Kl[0][0]
@@ -259,50 +257,95 @@ class ViaWave:
             KK[np.ix_(nv + seg, seg)] += T.T
             KK[np.ix_(nv + seg, nv + seg)] += (co[:, None, 0] * (Kl[0][0] * co[None, :, 0] + Kl[0][1] * co[None, :, 1])
                                                + co[:, None, 1] * (Kl[1][0] * co[None, :, 0] + Kl[1][1] * co[None, :, 1]))
-            for i, name in enumerate(sec.levels):
-                if name not in m.layer_names:
+        return KK
+
+    def piece_data(self, s):
+        """Of the pieces in section s: segment, local functions (p, l), coefficients of the segment's l on them."""
+        rows = self.pieces[s][1]
+        return (np.array([r[0] for r in rows]), np.array([[2 * r[1], 2 * r[1] + 1] for r in rows]),
+                np.array([[r[2], r[3]] for r in rows]))
+
+    def section_levels(self, s):
+        """(number in the section, number in the mesh) of the metal levels of section s that carry copper."""
+        names = self.mesh.layer_names
+        return [(i, names.index(n)) for i, n in enumerate(self.st.section_stack(s).metals) if n in names]
+
+    def local_fields(self, s, tri, q):
+        """Int over triangle tri[j] of the D kernels of piece q[j] of section s: (pairs, 2) for its p and l."""
+        m, sec = self.mesh, self.secs[s]
+        seg, fn, _ = self.piece_data(s)
+        out = np.zeros((tri.size, 2), complex)
+        c = self.xy[seg[q]]
+        near = np.hypot(*(m.centroid[tri] - c).T) < 12 * self.size[tri]  # 4: |dS| 2e-4 at 30 GHz (122 vias)
+        for i, lev in self.section_levels(s):
+            on = m.tri_layer[tri] == lev
+            for sel, P, W in ((on & near, self.qp, self.qw), (on & ~near, m.centroid[:, None], m.area[:, None])):
+                k = np.nonzero(sel)[0]
+                for k in np.array_split(k, k.size // 200000 + 1):
+                    if not k.size:
+                        continue
+                    p = P[tri[k]] - c[k][:, None]
+                    rho = np.maximum(np.hypot(p[..., 0], p[..., 1]), self.rad[seg[q[k]]][:, None])
+                    for a in range(2):
+                        out[k, a] = (sec.D(fn[q[k], a][:, None], i, rho) * W[tri[k]]).sum(-1)
+        return out
+
+    def fields(self):
+        """ID (nt, 2 nv): Int over each triangle of the D kernels (pulses, then linear functions). Call after kernels()."""
+        nv, m = self.geom.nv, self.mesh
+        ID = np.zeros((self.geom.nt, 2 * nv), complex)
+        for s in self.pieces:
+            seg, _, co = self.piece_data(s)
+            tri = np.nonzero(np.isin(m.tri_layer, [lev for _, lev in self.section_levels(s)]))[0]
+            for q in np.array_split(np.arange(seg.size), tri.size * seg.size // 2000000 + 1):
+                if not tri.size or not q.size:
                     continue
-                tri = np.nonzero(m.tri_layer == m.layer_names.index(name))[0]
-                if not tri.size:
-                    continue
-                for q, k in enumerate(seg):
-                    rc = np.hypot(*(m.centroid[tri] - self.xy[k]).T)
-                    near = rc < 4 * self.size[tri]
-                    v = np.empty((2, tri.size), complex)
-                    for sel, P, W in ((near, self.qp[tri[near]], self.qw[tri[near]]),
-                                      (~near, m.centroid[tri[~near]][:, None], m.area[tri[~near]][:, None])):
-                        rho = np.maximum(np.hypot(P[..., 0] - self.xy[k, 0], P[..., 1] - self.xy[k, 1]), self.rad[k])
-                        for a in range(2):
-                            v[a, sel] = (sec.D(int(fn[q, a]), i, rho) * W).sum(-1)
-                    ID[tri, k] += v[0]
-                    ID[tri, nv + k] += co[q, 0] * v[0] + co[q, 1] * v[1]
-        return ID, KK
+                v = self.local_fields(s, np.tile(tri, q.size), np.repeat(q, tri.size)).reshape(q.size, tri.size, 2)
+                ID[np.ix_(tri, seg[q])] += v[:, :, 0].T
+                ID[np.ix_(tri, nv + seg[q])] += (co[q, 0, None] * v[:, :, 0] + co[q, 1, None] * v[:, :, 1]).T
+        return ID
+
+    def own(self, greens, KK, zs):
+        """Zv (2 nv, 2 nv) without the charges at the copper: the currents among themselves and the wall loss."""
+        Zv = KK / (1j * greens.omega * EPS0)
+        if zs:
+            r = zs * np.array([z1 - z0 for z0, z1 in self.geom.via_spans]) / (np.pi * np.array([v.drill for v in self.geom.vias]))
+            Zv += np.diag(np.r_[r, r / 3])
+        return Zv
+
+    def extended(self, greens, IVpad, zs=0.0):
+        """Zb (2 nv, nb), Zv (2 nv, 2 nv): via rows of Z for the pulses, then the linear functions."""
+        geom, inv_jwe = self.geom, 1 / (1j * greens.omega * EPS0)
+        Zv = self.own(greens, self.kernels(greens.omega / (2 * np.pi)), zs)
+        self.ID = ID = self.fields()
+        # end charges on the pad triangles: p +1 at the top, -1 at the bottom; l +1 at both
+        DD = np.hstack([geom.Dvia, np.abs(geom.Dvia)])
+        Y = (geom.Cdiv.T @ IVpad.T).T
+        Zb = inv_jwe * (DD.T @ Y + (geom.Cdiv.T @ ID).T)
+        P = DD.T @ ID[geom.pad_tris]
+        return Zb, Zv + inv_jwe * (DD.T @ IVpad[:, geom.pad_tris] @ DD + P + P.T)
 
     def rows(self, greens, IVpad, zs=0.0):
         """(Zvb, Zvv, U, S): via rows for the pulses and the Schur update Z -= U S^-1 U^T of the linear functions,
         U (nb + nv, n_lin)."""
-        geom, nv = self.geom, self.geom.nv
-        omega = greens.omega
-        inv_jwe = 1 / (1j * omega * EPS0)
-        ID, KK = self.blocks(omega / (2 * np.pi))
-        # end charges on the pad triangles: p +1 at the top, -1 at the bottom; l +1 at both
-        DD = np.hstack([geom.Dvia, np.abs(geom.Dvia)])
-        Y = (geom.Cdiv.T @ IVpad.T).T
-        Zb = inv_jwe * (DD.T @ Y + (geom.Cdiv.T @ ID).T)  # (2 nv, nb)
-        P = DD.T @ ID[geom.pad_tris]
-        Zv = inv_jwe * (DD.T @ IVpad[:, geom.pad_tris] @ DD + P + P.T + KK)
-        lengths = np.array([z1 - z0 for z0, z1 in geom.via_spans])
-        if zs:
-            r = zs * lengths / (np.pi * np.array([v.drill for v in geom.vias]))
-            Zv += np.diag(np.r_[r, r / 3])
+        nv = self.geom.nv
+        Zb, Zv = self.extended(greens, IVpad, zs)
         L = nv + np.nonzero(self.lin)[0]
         U = np.vstack([Zb[L].T, Zv[:nv][:, L]])
         self.schur = U, Zv[np.ix_(L, L)]
         return Zb[:nv], Zv[:nv, :nv], *self.schur
 
     def frill_columns(self, fm, greens, C, F):
-        """Antipad frills and the linear functions (barrel charge next to a plane): C and F of antipad.FrillModel after
-        the elimination of the linear functions. Call after rows() at the same frequency."""
+        """C and F of antipad.FrillModel after the elimination of the linear functions. Call after rows() at the same
+        frequency."""
+        Cl = self.frill_coupling(fm, greens)
+        U, S = self.schur
+        X = np.linalg.solve(S, Cl)
+        return C - U @ X, F + Cl.T @ X
+
+    def frill_coupling(self, fm, greens):
+        """Antipad frills and the linear functions (barrel charge next to a plane): (n_lin, nf), as C of
+        antipad.FrillModel. Call after kernels() at the same frequency."""
         k0, nv = greens.omega / C0, self.geom.nv
         Cl = np.zeros((nv, fm.nf), complex)
         bmax, amin = max(fr["b"] for fr in fm.frills), min(fr["a"] for fr in fm.frills)
@@ -336,10 +379,7 @@ class ViaWave:
                     for q in np.nonzero(dist == d)[0]:
                         v, sn, c0, c1 = rows[q]
                         Cl[v, o:o + nr] += sd * (c0 * R[:, 2 * sn] + c1 * R[:, 2 * sn + 1])
-        Cl = Cl[self.lin]
-        U, S = self.schur
-        X = np.linalg.solve(S, Cl)
-        return C - U @ X, F + Cl.T @ X
+        return Cl[self.lin]
 
     def quasi_static(self, greens, IVpad, zs=0.0):
         """What the segments through a plane opening keep from the quasi-static model (nv x nv): their partial

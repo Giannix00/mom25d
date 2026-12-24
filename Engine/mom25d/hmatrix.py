@@ -175,7 +175,20 @@ class HOperator:
         self.nb, self.nv = nb, nv = m.n_basis, m.n_vias
         self.nf = getattr(m, "n_frills", 0)
         self.na = getattr(m, "n_ap", 0)  # aperture M unknowns (aperture.py), after the frills
-        self.N = m.n_unknowns
+        # Full-wave vias: a linear current function per segment follows the pulses as an unknown of the operator only
+        # (viawave.py; the dense solver eliminates them)
+        self.wave, self.nl_via = None, 0
+        if nv:
+            self.Dvia = g.Dvia
+            if getattr(solver, "vias_full", False):
+                from .viawave import ViaWave
+
+                self.wave = ViaWave(solver, g)
+                self.lin = np.nonzero(self.wave.lin)[0]
+                self.nl_via = self.lin.size
+                self.Dvia = np.hstack([g.Dvia, np.abs(g.Dvia[:, self.lin])])
+                self.nv = nv = nv + self.nl_via
+        self.N = m.n_unknowns + self.nl_via
         # basis data for the far-field (3-point) entry evaluator
         V, A = m.verts, m.area
         P3 = quad_points(V, TRI3_BARY)
@@ -330,7 +343,7 @@ class HOperator:
             self._where.append(w)
         self.div = sp.csr_matrix(g.Cdiv)
         if self.nv:
-            D = sp.coo_matrix(g.Dvia)
+            D = sp.coo_matrix(self.Dvia)
             self.div = sp.hstack([self.div, sp.csr_matrix((D.data, (g.pad_tris[D.row], D.col)), shape=(nt, self.nv))]).tocsr()
 
     # ------------------------------------------------------------ assembly
@@ -431,6 +444,7 @@ class HOperator:
         t0 = time.time()
         omega = greens.omega
         jwmu, inv_jwe = 1j * omega * MU0, 1 / (1j * omega * EPS0)
+        self.inv_jwe = inv_jwe
         g = self.geom
         cA, cV = g.cA, g.cV
         ii, jj, vv = [], [], []
@@ -546,8 +560,15 @@ class HOperator:
                         _, IV = self._chunk(greens, lt, pb, r, groups, wo, Xw, g.pad_tris, need_A=False)
                     IVsrc[:, pb] = IV.T
                 IVpad = 0.5 * (IVpad + IVsrc)
-            Zvb, Zvv = _via_blocks(g, greens, IVpad, zs if zs_via is None else zs_via)
-            IVvv = np.asarray(g.Dvia.T @ IVpad[:, g.pad_tris] @ g.Dvia)
+            zv = zs if zs_via is None else zs_via
+            if self.wave is None:
+                Zvb, Zvv = _via_blocks(g, greens, IVpad, zv)
+            else:
+                Zvb, Zvv = self._wave_blocks(greens, IVpad, zv)
+                Zvv[:g.nv, :g.nv] += self.wave.quasi_static(greens, IVpad, zv)
+                k = np.r_[np.arange(g.nv), g.nv + self.lin]
+                Zvb, Zvv = Zvb[k], Zvv[np.ix_(k, k)]
+            IVvv = np.asarray(self.Dvia.T @ IVpad[:, g.pad_tris] @ self.Dvia)
             self.Zxb[:self.nv] = Zvb
             self.Zxx[:self.nv, :self.nv] = Zvv
         if self.nf:
@@ -558,6 +579,8 @@ class HOperator:
                 sol._frills = FrillModel(sol)
             Cf, F = sol._frills.blocks(greens, omega)
             nb, nv = self.nb, self.nv
+            if self.wave is not None:
+                Cf = np.vstack([Cf, self.wave.frill_coupling(sol._frills, greens)])
             nf = self.nf
             self.Zxb[nv:nv + nf] = -Cf[:nb].T
             self.Zxx[nv:nv + nf, :nv] = -Cf[nb:nb + nv].T
@@ -568,6 +591,8 @@ class HOperator:
             nb, a0 = self.nb, self.nv + self.nf
             self.Zab = B[:nb].T.tocsr()
             Bx = B[nb:].toarray()
+            if self.nl_via:  # the linear functions do not couple to openings
+                Bx = np.insert(Bx, [g.nv] * self.nl_via, 0, axis=0)
             self.Zxx[a0:, :a0] = Bx.T
             self.Zxx[:a0, a0:] = Bx
             self.Zxx[a0:, a0:] = Y
@@ -581,6 +606,16 @@ class HOperator:
             self._Qvv = None if IVvv is None else 0.5 * inv_jwe * (IVvv + IVvv.T)
         self._prec = None
         return self
+
+    def _wave_blocks(self, greens, IVpad, zs):
+        return self.wave.extended(greens, IVpad, zs)
+
+    def _via_kept(self, sizes=4.0):
+        """Triangles near each via function, whose field the preconditioner keeps: (nt, nv + nl_via)."""
+        m, w = self.solver.mesh, self.wave
+        xy = w.xy[np.r_[:self.geom.nv, self.lin]]
+        d = np.hypot(m.centroid[:, None, 0] - xy[None, :, 0], m.centroid[:, None, 1] - xy[None, :, 1])
+        return d <= sizes * self.geom.size[:, None]
 
     def _charge_done(self, K, inv_jwe):
         self._Q = (inv_jwe * (self.div.T @ K @ self.div)).tocsr()
@@ -632,7 +667,12 @@ class HOperator:
                 Zxx = self.Zxx
                 Xs = sp.csr_matrix(Zxb)
                 if self.PREC_CHARGE and nv:  # vias couple to the traces by charge only
-                    Xs = sp.vstack([self._Q[nb:, :nb], Xs[nv:]])
+                    Xv = self._Q[nb:, :nb]
+                    if self.wave is not None and not self.split_charge:  # and by the field of their current, cut off by triangles: loops keep no charge
+                        ID = self.wave.ID[:, np.r_[:self.geom.nv, self.geom.nv + self.lin]]
+                        ID = sp.csr_matrix(np.where(self._via_kept(), ID, 0))
+                        Xv = Xv + self.inv_jwe * (self.div[:, :nb].T @ ID).T
+                    Xs = sp.vstack([Xv, Xs[nv:]])
                     Zxx = Zxx.copy()
                     Zxx[:nv, :nv] += self._Q[nb:, nb:].toarray() - self._Qvv
                 if self.Zab is not None:
@@ -674,6 +714,9 @@ class HOperator:
         from .blockgmres import block_gmres
 
         B = np.asarray(B, complex)
+        own = np.r_[0:self.nb + self.nv - self.nl_via, self.nb + self.nv:self.N]  # the solver's unknowns among the operator's
+        if self.nl_via:
+            B = np.insert(B, [self.nb + self.nv - self.nl_via] * self.nl_via, 0, axis=0)
         X, prec, its = np.empty_like(B), self._preconditioner(), []
         for k in range(0, B.shape[1], self.BLOCK):
             b = B[:, k:k + self.BLOCK]
@@ -688,7 +731,7 @@ class HOperator:
             if self.verbose:
                 print(f"    GMRES rhs {k + 1}-{k + b.shape[1]} of {B.shape[1]}: {n.max()} iterations", flush=True)
         self.stats["gmres_iterations"] = its
-        return X
+        return X[own]
 
     def summary(self):
         s = self.stats
