@@ -63,9 +63,9 @@ print(result.error, result.reason, len(result.solved))
   one for a ground plane. Take `sheets=4` for metals of 1 um to 4 um. The loss
   of lines 2 um to 12 um wide and 3 um thick is then within 15 % of that of the
   exact cross-section up to 100 GHz (7 % on average), the phase constant within
-  1 %. Six sheets are better only up to 10 GHz, see "Accuracy". One sheet is
-  enough only for metals much thinner than their width and than the distance to
-  the metal below; a warning says so otherwise.
+  2.5 % (from 40 GHz on 1 %). Six sheets are better only up to 10 GHz, see
+  "Accuracy". One sheet is enough only for metals much thinner than their width
+  and than the distance to the metal below; a warning says so otherwise.
 - **Ground.** `ground=True` gives a metal fine cells only below the others.
   Use it for every plane that is hundreds of micrometres wide: without it, the
   mesher puts few points into such metal (and warns).
@@ -199,7 +199,8 @@ of a few micrometres.
   temperature. Metals with a slope or a conformal passivation are not modelled.
 - Sheets are fitted to conductors with a rectangular cross-section. For a pair
   of lines at a gap smaller than the metal thickness, the capacitance may be
-  off by several per cent, and so may the inductance at low frequencies.
+  off by several per cent, and so may the inductance at low frequencies (9 %
+  for two lines 2 um wide, 3 um thick and 2 um apart at 1 GHz).
 - Capacitors with a film much thinner than their cells and a small margin of the
   larger plate need a finer mesh, see "Accuracy".
 - Vias are filaments with the inductance of a round barrel. The current in wide
