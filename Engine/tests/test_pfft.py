@@ -107,3 +107,24 @@ def test_preconditioner_iterations_at_low_frequency():
     s = Solver(m, SUB, verbose=False, method="hmatrix")
     s.solve_currents(0.5e9)
     assert HOperator.PREC_CHARGE and max(s._hop.stats["gmres_iterations"]) < 25
+
+
+@pytest.mark.parametrize("plane", [False, True])
+def test_two_levels_apart(plane):
+    """Copper on two levels that do not see each other's near field: farther apart than the near range (their charge coupling
+    must stay on the grid), or on either side of a plane (exactly zero). Both ended in an AssertionError."""
+    d = Dielectric(0.254 * mm, 3.66, 0.004)
+    lay = Layout()
+    if plane:
+        st = Stackup([d] * 3, {"a": 1, "b": 3}, planes={"P": 2})
+        lay.add_plane("P")
+    else:
+        st = Stackup([d, Dielectric(1.5 * mm, 3.66, 0.004)], {"a": 1, "b": 2})
+    for n, y in (("a", 0), ("b", 0.3 * mm)):
+        lay.add_rect(-2 * mm, y - W / 2, 2 * mm, y + W / 2, layer=n)
+        for e, x, k in (("1", -2 * mm, "-x"), ("2", 2 * mm, "+x")):
+            lay.add_port(n + e, (x, y), k, W, (6 if plane or n == "a" else 9) * mm, layer=n, margin=1.2 * mm)
+    m = lay.mesh(0.25 * mm, 0.1 * mm, kind="tri")
+    a, b = (Solver(m, st, verbose=False, method=k).sweep([1e9, 10e9], interp=None).S for k in ("dense", "pfft"))
+    assert np.abs(a - b).max() < 3e-4
+    assert (np.abs(a[:, 0, 2]).max() == 0) == plane
