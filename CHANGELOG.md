@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Closed shielding box: sweeps faster again** (decision 65): the matrix is filled at a few frequencies and interpolated between them with the box resonances taken out; the error is worked out beforehand and
+  frequencies that need it are filled. Notch filter in a 28.8 x 22.4 mm box, 1-7 GHz, 301 points adaptive: N 757 14 -> 7 s, N 2417 82 -> 36 s; S changes by less than 1e-5. `sweep(..., interp=None)` fills every frequency. Not with vias, inner planes or a box open at the top.
+- **Fixed: weak false resonances in a shielding box** (decision 65) at frequencies where a mode with m = 0 or n = 0 would resonate: S off by up to 3e-3 there and 3e-4 at 1 % distance; more than about 5 % away S changes by less than 1e-4.
 - **Shielding box: sweeps about 4 times faster** (decision 64). The voltage at the feed ports took three quarters of every frequency. Notch filter in a 28.8 x 22.4 mm box, N 757, 1-7 GHz, 301 points
   adaptive (10 solved): 52 -> 14 s, S the same to 1e-12.
 - **Solved models are freed at once** (decision 63): scripts that solve several models one after the other (H-matrix, FFT, antipads, plane openings) no longer hold the finished ones. Five FFT models of

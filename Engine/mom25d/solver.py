@@ -440,7 +440,8 @@ class AssemblyGeometry:
             self.via_open = mesh.via_open_crossings() if hasattr(mesh, "via_open_crossings") else None
 
 
-def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, geom=None, zs_via=None, wave=None):
+def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, geom=None, zs_via=None, wave=None,
+             charges=None):
     """Galerkin MPIE impedance matrix Z (N x N) for RWG basis functions on
     all metal layers (N = Nb RWG edges, followed by one unknown per vertical
     via segment).
@@ -463,6 +464,7 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
     zs: a number, or one value per RWG basis (thick metal); zs_via: the
     via-wall value (default zs, which must then be a number). Side walls of
     thick metal (geom.walls) add their vertical-current terms.
+    charges: (Nt, Nt) array that receives <1_T, gV * 1_T'> (compiled fill).
 
     Source triangles closer than near_factor * (triangle size) to a block of
     test triangles get singularity extraction and a 7-point inner rule, those
@@ -498,6 +500,8 @@ def assemble(mesh, greens, zs=0.0, block=32, near_factor=3.0, far_factor=10.0, g
             vals, IV = _fast.chunk_vals(greens, lt, pb, r, groups, wo, V, cA, cV, alltri, omega, jwmu, inv_jwe)
             if boxed:
                 add_box_terms(vals, IV, geom, greens, lt, pb, near_factor, far_factor)
+            if charges is not None:
+                charges[pb] = IV
             _fast.scatter(Zb, vals, b[pb], b)
             if nv:
                 pos = geom.pad_pos[pb]
@@ -1047,6 +1051,7 @@ class Solver:
         self.method = method
         self._hop = None
         self._adaptive = False  # in an adaptive sweep
+        self._box_plan = None  # BoxInterp of the adaptive sweep going on
         self.z0_fixed = None if z0 is None else np.asarray(z0, float)
         v = mesh.nodes
         self.rho_max = 1.02 * np.hypot(*(v.max(0) - v.min(0)))
@@ -1171,9 +1176,9 @@ class Solver:
 
         return BoxedGreens(g, self.box, self._box_reach)
 
-    def _open_greens(self, freq):
+    def _open_greens(self, freq, ground_loss=True):
         st = self.stack
-        zg = st.surface_impedance(freq) if st.ground_loss else 0.0
+        zg = st.surface_impedance(freq) if st.ground_loss and ground_loss else 0.0
         if self.single:
             d = st.layers[0]
             return GroundedSlabGreens(freq, d.eps_r, d.t, d.tand, self.rho_max, zs_ground=zg)
@@ -1475,6 +1480,15 @@ class Solver:
                 return
         raise MemoryError(f"{msg} after waiting {wait / 60:.0f} min")
 
+    def _plan_box(self, freqs, adaptive=False):
+        """BoxInterp for a sweep over freqs, or None: fill every frequency."""
+        from .boxinterp import BoxInterp
+
+        if BoxInterp.why_not(self) is not None:
+            return None
+        bi = BoxInterp(self)
+        return bi if bi.plan(freqs, adaptive) else None
+
     def _checkpoint_key(self, freqs, values):
         m = self.mesh
         return np.array([len(freqs), float(np.sum(freqs)), float(m.n_unknowns), float(np.sum(m.nodes)),
@@ -1490,6 +1504,8 @@ class Solver:
                  (FreqInterp with its defaults) when the sweep has at least
                  twice as many frequencies as anchors, else fill every point;
                  a FreqInterp -> use it; None -> exact fill at every point.
+                 Shielding box closed at the top: "auto" interpolates between a few fills with the box resonances taken
+                 out (boxinterp.py), and fills the frequencies where that would not be good enough.
         values : {lumped name: value} overriding the layout's components.
         checkpoint : path of an .npz written after every frequency; a sweep
                  restarted with the same path, frequencies, mesh and values
@@ -1509,8 +1525,9 @@ class Solver:
         freqs = np.atleast_1d(np.asarray(freqs, float))
         if adaptive and len(np.unique(freqs)) > 7:
             return self._adaptive_sweep(freqs, 1e-3 if adaptive is True else float(adaptive), start, max_points, keep_currents,
-                                        values, checkpoint, wait_memory)
+                                        values, checkpoint, wait_memory, interp)
         self.values = dict(values or {})
+        exact_box = interp is None  # every frequency filled, no BoxInterp
         if self.box is not None and interp not in (None, "auto"):
             raise NotImplementedError("shielding box: no FreqInterp (Z is not smooth across box resonances)")
         if self.method in ("hmatrix", "pfft") or getattr(self.mesh, "n_ap", 0) or self.box is not None:
@@ -1572,6 +1589,7 @@ class Solver:
             if self.method == "pfft":  # near couplings interpolated when enough frequencies are to come
                 left = np.unique(freqs[~done_mask])
                 self._operator().near_interp.plan = () if self._adaptive else left if left.size >= 8 else None
+        box = self._box_plan or (self._plan_box(freqs[~done_mask]) if self.box is not None and not exact_box else None)
         t_start = time.time()
         n_new = 0
         for fi, f in enumerate(freqs):
@@ -1588,8 +1606,9 @@ class Solver:
                 print(f"  [{fi}/{nf}] elapsed {done / 60:5.1f} min, ETC {eta / 60:5.1f} min "
                       f"(done at {time.strftime('%H:%M', time.localtime(time.time() + eta))})",
                       flush=True)
-            g = self.greens(f)
-            x = self.solve_currents(f, greens=g, interp=interp)
+            bi = box if box is not None and box.covers(f) else None
+            g = self.greens(f) if bi is None else bi.greens(f)
+            x = self.solve_currents(f, greens=g, interp=bi or interp)
             if keep_currents:
                 cur.append(x)
             q = self.charges(x, g.omega)
@@ -1603,7 +1622,10 @@ class Solver:
                     if sec not in flipped:
                         flipped[sec] = _FlippedSection(f, self.stack.flipped_section(sec), self.rho_max)
                     gl = flipped[sec]
-                vp = self.line_voltage(gl, q, np.concatenate([self.pm[p].vpts for p in ps]), lay)
+                if bi is not None:
+                    vp = bi.line_voltage(f, q, ps)
+                else:
+                    vp = self.line_voltage(gl, q, np.concatenate([self.pm[p].vpts for p in ps]), lay)
                 for p, v in zip(ps, np.split(vp, np.cumsum([len(self.pm[p].vpts) for p in ps])[:-1])):
                     phi[p] = v
             IV = self._modes([(self.pm[p].currents(x), self.pm[p].voltages(phi[p])) for p in range(npt)])  # at the sample points
@@ -1628,7 +1650,7 @@ class Solver:
                           cur if keep_currents else None, waves, None if samples is None else (samples, gap_currents), pairs=list(self.pairs))
         return self.smooth_ports(out) if smooth_ports and nf >= 6 and npt else out
 
-    def _adaptive_sweep(self, freqs, tol, start, max_points, keep_currents, values, checkpoint, wait_memory):
+    def _adaptive_sweep(self, freqs, tol, start, max_points, keep_currents, values, checkpoint, wait_memory, interp="auto"):
         """sweep(adaptive=tol)."""
         import os
         import pickle
@@ -1689,10 +1711,11 @@ class Solver:
         if np.ndim(start):
             start = [int(np.abs(f - x).argmin()) for x in np.ravel(start)]
         self._adaptive = True
+        self._box_plan = self._plan_box(f, True) if self.box is not None and interp is not None else None
         try:
             Y, solved, err, ok = adaptive(f, solve, start, tol, max_points=max_points, report=report)
         finally:
-            self._adaptive = False
+            self._adaptive, self._box_plan = False, None
         if not ok:
             warnings.warn(f"adaptive sweep stopped at {len(order)} points before reaching {tol:g} in |S| "
                           f"(last prediction off by {err:.1e})", RuntimeWarning, stacklevel=3)

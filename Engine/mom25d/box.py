@@ -48,9 +48,10 @@ def _filter(k, E):
 class BoxTable:
     """D(X, Y) = F - g of spectral functions spec(kr) -> (nf, K) on a grid, as cubic B-spline coefficients.
 
-    kp: largest wavenumber of the poles / branch points; k0: smallest medium wavenumber (path lift)."""
+    kp: largest wavenumber of the poles / branch points; k0: smallest medium wavenumber (path lift). odd: functions that are
+    only used in the sum over sx sy (charges, vertical currents), where the modes with m = 0 or n = 0 cancel."""
 
-    def __init__(self, spec, a, b, kp, k0, reach=1.1):
+    def __init__(self, spec, a, b, kp, k0, reach=1.1, odd=()):
         self.a, self.b = a, b
         s = min(a, b)
         E = max(2.24 * kp, 7.0 / ((1.8 - reach) * s))  # nearest dropped image: 2 - reach - PAD h / s
@@ -66,6 +67,12 @@ class BoxTable:
         K[0, 0] = 1e-2 * np.pi / max(a, b)
         on = K <= kmax
         G = spec(K[on].astype(complex)) * _filter(K[on], E)
+        # Modes that cancel in the four-term sum may have any finite value: keep them off their poles. Else what the table and
+        # the quadrature leave of them is a false resonance (|dS| 3e-3 at the TM20 frequency of a 20 x 12 mm box)
+        pole = ((np.arange(kx.size)[:, None] == 0) | (np.arange(ky.size)[None] == 0))[on] & (K[on] < 1.5 * kp)
+        if len(odd) and pole.any():
+            k15 = np.array([1.5 * kp])
+            G[np.ix_(list(odd), np.nonzero(pole)[0])] = (spec(k15.astype(complex)) * _filter(k15, E))[list(odd)]
         nf = len(G)
         em = np.where(np.arange(kx.size) > 0, 2.0, 1.0)
         en = np.where(np.arange(ky.size) > 0, 2.0, 1.0)
@@ -179,7 +186,7 @@ class BoxedGreens:
             return G
 
         kp = max(np.abs(kk).max(), s.k0)
-        self._tab[i, j] = BoxTable(spec, self.a, self.b, kp, s.k0, self.reach)
+        self._tab[i, j] = BoxTable(spec, self.a, self.b, kp, s.k0, self.reach, odd=(1, 2))
         return self._tab[i, j]
 
     # ------------------------------------------------------------------ vias
@@ -205,7 +212,7 @@ class BoxedGreens:
         points xy; rho_self (n, n): direct distances with the wire radius on the diagonal."""
         k = complex(k)
         if k not in self._tem:
-            self._tem[k] = BoxTable(lambda kr: 1 / (kr ** 2 - k ** 2)[None], self.a, self.b, abs(k), self.open.k0)
+            self._tem[k] = BoxTable(lambda kr: 1 / (kr ** 2 - k ** 2)[None], self.a, self.b, abs(k), self.open.k0, odd=(0,))
         D = self._tem[k]
         p = self.local(xy)
         out = hankel2(0, k * rho_self) / 4j

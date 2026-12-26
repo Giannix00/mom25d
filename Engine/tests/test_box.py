@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from mom25d import Dielectric, GHz, Layout, Solver, Stackup, _fast, make_greens, mm
-from mom25d.box import BoxedGreens
+from mom25d.box import SIGNS, BoxedGreens
 from mom25d.constants import C0
 from mom25d.integrals import potential_integrals
 
@@ -12,7 +12,8 @@ pytestmark = pytest.mark.skipif(not _fast.ENABLED, reason="the box needs numba")
 
 
 def test_box_table_equals_image_sum():
-    """D(X, Y) is the sum of all other lateral images of the open kernel (lossy stack, so that sum converges)."""
+    """The box table against the sum over all lateral images of the open kernel (lossy stack, so that sum converges): D(X, Y)
+    itself for gA; for gV and gW, whose modes with m = 0 or n = 0 are arbitrary, the signed sum over the four mirror images."""
     st = Stackup([Dielectric(0.3 * mm, 3.66, 0.25), Dielectric(0.3 * mm, 3.3, 0.25), Dielectric(0.4 * mm, 3.0, 0.25)],
                  {"m1": 1, "m2": 2}, "pec")
     a, b = 12 * mm, 9 * mm
@@ -21,11 +22,20 @@ def test_box_table_equals_image_sum():
     q = np.arange(-4, 5)
     for i, j in ((1, 0), (0, 0)):
         p = g.pair(i, j)
+        T = B.table(i, j)
         for X, Y in ((0.4 * mm, 0.3 * mm), (5 * mm, 2 * mm), (11.5 * mm, 8.7 * mm)):
             R = np.hypot(*np.meshgrid(X + 2 * a * q, Y + 2 * b * q))
-            for n, k in enumerate((p.gA, p.gV, p.gW)):
-                ref = k(R).sum() - k(np.array([np.hypot(X, Y)]))[0]
-                assert abs(B.table(i, j)(X, Y)[n] - ref) < 2e-6 * abs(k(np.array([0.5 * mm]))[0])
+            ref = p.gA(R).sum() - p.gA(np.array([np.hypot(X, Y)]))[0]
+            assert abs(T(X, Y)[0] - ref) < 2e-6 * abs(p.gA(np.array([0.5 * mm]))[0])
+        for (x, y), (x1, y1) in (((3 * mm, 4 * mm), (3.4 * mm, 4.3 * mm)), ((10 * mm, 1 * mm), (11 * mm, 7 * mm))):
+            for n, k in ((1, p.gV), (2, p.gW)):
+                got = ref = 0.0
+                for sx, sy in SIGNS:
+                    X, Y = abs(x - sx * x1), abs(y - sy * y1)
+                    ref += sx * sy * k(np.hypot(*np.meshgrid(X + 2 * a * q, Y + 2 * b * q))).sum()
+                    X, Y = min(X, 2 * a - X), min(Y, 2 * b - Y)
+                    got += sx * sy * (T(X, Y)[n] + k(np.array([np.hypot(X, Y)]))[0])
+                assert abs(got - ref) < 2e-6 * abs(k(np.array([0.5 * mm]))[0])
 
 
 def test_box_table_component_equals_full_table():
@@ -143,3 +153,107 @@ def test_feed_ports_inside_a_box(kind):
     assert b.z0_line[0, 0].real == pytest.approx(a.z0_line[0, 0].real, rel=5e-3)
     assert b.gamma[0, 0].imag == pytest.approx(a.gamma[0, 0].imag, rel=2e-3)
     assert abs(b.S[0, 1, 0] - a.S[0, 1, 0]) < 5e-3
+
+
+def _filter_in_box(tand=0.0, sigma=None, ground_loss=False, top="pec", second=False, via=False):
+    st = Stackup([Dielectric(0.3 * mm, 3.66, tand), Dielectric(0.3 * mm, 2.2, tand), Dielectric(3 * mm, 1.0)],
+                 {"m1": 1, "m2": 2}, top, sigma, 35e-6, ground_loss)
+    lay = Layout()
+    lay.add_rect(0, 4.6 * mm, 20 * mm, 5.4 * mm, layer="m1")
+    lay.add_rect(6 * mm, 5.4 * mm, 6.8 * mm, 9.4 * mm, layer="m1")
+    if second:
+        lay.add_rect(5 * mm, 3.4 * mm, 13 * mm, 5 * mm, layer="m2")
+    if via:
+        lay.add_via(6.4 * mm, 9 * mm, 0.3 * mm, 0.5 * mm, top="m1", bottom="gnd")
+    lay.add_box(0, 0, 20 * mm, 12 * mm)
+    lay.add_box_port("1", (0, 5 * mm), 0.8 * mm, "m1")
+    lay.add_box_port("2", (20 * mm, 5 * mm), 0.8 * mm, "m1")
+    return lay.mesh(0.8 * mm), st
+
+
+def test_box_modes():
+    """Resonances of a homogeneous box (those with a horizontal field, the only ones flat copper sees), and of a layered one:
+    poles of the kernels, complex with loss."""
+    from mom25d.boxinterp import _light_greens, box_modes
+
+    a, b, h = 20 * mm, 12 * mm, 9 * mm
+    st = Stackup([Dielectric(0.4 * h, 2.0), Dielectric(0.6 * h, 2.0)], {"m": 1}, "pec")
+    got = box_modes(st, a, b, 20 * GHz)
+    ref = sorted((C0 / 2 / np.sqrt(2) * np.sqrt((m / a) ** 2 + (n / b) ** 2 + (p / h) ** 2), kind)
+                 for m in range(5) for n in range(5) for p in range(4) for kind in ("TM", "TE")
+                 if p and (m and n if kind == "TM" else m + n))
+    ref = [q for q in ref if q[0] < 20 * GHz]
+    assert len(got) == len(ref) == 8
+    assert np.allclose([q[0] for q in got], [q[0] for q in ref], rtol=1e-9)
+    _, st = _filter_in_box(tand=0.02)
+    f, m, n, kind = box_modes(st, 20 * mm, 12 * mm, 20 * GHz)[0]
+    assert (m, n, kind) == (1, 1, "TM") and 0 < f.imag < 0.01 * f.real
+    kr = np.array([np.pi * np.hypot(m / (20 * mm), n / (12 * mm))])
+    near, off = (np.abs(_light_greens(st, ["m1"], q).spectral(kr)[1]).max() for q in (f, 1.01 * f))
+    assert near > 1e6 * off
+
+
+@pytest.mark.parametrize("case", ["lossless", "lossy", "two levels"])
+def test_box_sweep_between_fills(case):
+    """Sweep across box resonances with the matrix from a few fills against a fill at every frequency."""
+    from mom25d.boxinterp import box_modes
+
+    kw = {"lossless": {}, "lossy": dict(tand=0.005, sigma=5.8e7, ground_loss=True), "two levels": dict(second=True, sigma=5.8e7)}[case]
+    mesh, st = _filter_in_box(**kw)
+    f1 = abs(box_modes(st, 20 * mm, 12 * mm, 20 * GHz)[0][0])
+    F = np.sort(np.r_[np.linspace(1, 17, 15) * GHz, f1 * (1 + 2e-3), f1 * (1 - 2e-4)])
+    assert F[0] < f1 < F[-1]
+    s = Solver(mesh, st, verbose=False)
+    bi = s._plan_box(F)
+    covered = np.array([bi.covers(f) for f in F])
+    assert len(bi.nodes) <= 10 and covered.mean() > 0.8
+    fills = []
+    greens = s._open_greens
+    s._open_greens = lambda *a, **k: fills.append(a[0]) or greens(*a, **k)
+    got = s.sweep(F).S
+    assert len(fills) == len(bi.nodes) + (~covered).sum() + (case == "lossy")
+    fills.clear()
+    ref = s.sweep(F, interp=None).S
+    assert len(fills) == len(F)
+    assert np.abs(got - ref).max() < 2e-4
+
+
+def test_box_sweep_fills_when_it_must():
+    from mom25d.boxinterp import BoxInterp
+
+    F = np.linspace(1, 8, 20) * GHz
+    for kw in (dict(top="air"), dict(via=True)):
+        mesh, st = _filter_in_box(**kw)
+        s = Solver(mesh, st, verbose=False)
+        assert BoxInterp.why_not(s) and s._plan_box(F) is None
+    mesh, st = _filter_in_box()
+    s = Solver(mesh, st, verbose=False)
+    assert BoxInterp.why_not(s) is None and s._plan_box(F[:7]) is None  # too few frequencies to gain anything
+    assert s._plan_box(F, adaptive=True) is not None
+
+
+def test_box_adaptive_sweep_between_fills():
+    mesh, st = _filter_in_box(tand=0.002)
+    F = np.linspace(1, 8, 57) * GHz
+    s = Solver(mesh, st, verbose=False)
+    got = s.sweep(F, adaptive=1e-3)
+    assert s._box_plan is None and not got.solved.all()
+    ref = s.sweep(F[::8], interp=None)
+    assert np.abs(got.S[::8] - ref.S).max() < 2e-3
+
+
+def test_no_false_resonance():
+    """The modes with m = 0 or n = 0 do not reach a charge: no trace of their poles in the matrix (TM20 at 14.15 GHz here; was
+    |dS| 3e-3)."""
+    from mom25d.boxinterp import _admittance
+
+    mesh, st = _filter_in_box()
+    eps, t = np.array([d.eps_r for d in st.layers]), np.array([d.t for d in st.layers])
+    k0 = np.linspace(290, 300, 20001)
+    d = _admittance(eps, t, 1, k0, 2 * np.pi / (20 * mm), True).real
+    i = np.nonzero(d[1:] * d[:-1] < 0)[0]
+    assert len(i) == 1
+    f = C0 / (2 * np.pi) * k0[i[0]] * (1 + np.array([-2e-3, -1e-3, -2e-5, 1e-3, 2e-3]))
+    S = Solver(mesh, st, verbose=False).sweep(f, interp=None).S[:, 0, 0]
+    fit = np.polyval(np.polyfit(np.delete(f, 2) / f[2] - 1, np.delete(S, 2), 3), 0)
+    assert abs(S[2] - fit) < 1e-5

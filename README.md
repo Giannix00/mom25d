@@ -274,7 +274,10 @@ lay.add_box_port("1", (0, 21*mm), 1.5*mm, layer="C2")    # delta gap between a w
   0.6 s per level pair). Box resonances are in the solution.
 - Box-wall ports are not de-embedded: the gap has a mesh-dependent shunt capacitance (0.1 pF for a 2 mm strip in a
   2 mm high air box). Two line lengths remove it.
-- Dense solver only, every frequency filled (no FreqInterp); no antipads, plane openings or thick metal; needs numba.
+- Dense solver only; no antipads, plane openings or thick metal; needs numba.
+- Sweeps of a closed box (`top="pec"`) without vias or inner planes: the matrix is filled at a few frequencies and interpolated between them
+  with the box resonances taken out (`boxinterp.py`, decision 65). The error is worked out beforehand from the kernels; frequencies where it would
+  be above 1e-4 are filled. `sweep(..., interp=None)` fills every frequency.
 - Validation (`Engine/tests/test_box.py`, `Models/boxed_filter`): table vs image sums < 4e-7 of the near field; TEM line
   across a closed box: beta 4e-5, Z0 65.57 vs 65.30 ohm (2-D finite differences); cavity modes 15.7-24.1 GHz within
   5e-5; two-level filter of arXiv:2605.18492 Fig. 7, 1-4 GHz: S21 0.14 dB rms, 0.39 dB max from the published plot.

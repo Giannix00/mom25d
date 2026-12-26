@@ -1071,6 +1071,16 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 64. **Port voltage in a shielding box from one compiled table component** (2026-12-26; `BoxTable.component`, `_fast.box_component`, test `test_box_table_component_equals_full_table`). `line_voltage_kernel`
     evaluated all three kernels of the box table with numpy and used gW only: 5.2 of 6.8 s per frequency at N 757. Now 0.3 s; the whole 301-point adaptive sweep 52 -> 14 s, S the same to 4e-13.
 
+65. **Closed shielding box: matrix and port voltages between a few fills** (2026-12-26; `boxinterp.py`, tests `test_box_modes`, `test_box_sweep_*`, `test_box_adaptive_sweep_between_fills`). In a closed box the
+    kernels are functions of x = w^2 whose only poles are the box resonances: times prod(1 - x / x_p) they are smooth, and a polynomial through a few fills does the rest. A (magnetic part / jw), K (charges) and the
+    port-voltage kernel are interpolated apart; conductor loss is added exactly (constant matrices times Zs; the floor's takes one more fill), dielectric loss makes x_p complex.
+    - **Error known before the first fill:** the same interpolation of the spectral kernels at the box's modes (closed form, < 0.5 s for a sweep). It picks the number of fills and poles; frequencies above `TOL` = 1e-4 are filled.
+      |dS| came out at or below the kernel error down to about 1e-5; up to 8 times above it (2e-4) within 0.1 % of a resonance.
+    - **One fill beside every resonance in the band** (`BESIDE`): with plain Chebyshev points the small errors of the fills are multiplied by 1 / prod(1 - x / x_p) (|dS| 1e-2 at 0.1 % from the resonance, 7e-5 with it).
+    - Exact fills instead: box open at the top (branch point at k0), vias (their own TEM kernel), inner planes, fewer than 8 frequencies, not enough memory (`MEMORY`), `interp=None`.
+    - **False resonances removed from the box table** (`BoxTable(odd=...)`, test `test_no_false_resonance`): modes with m = 0 or n = 0 cancel between the four mirror terms of gV and gW, but only to the accuracy of
+      table and quadrature, which left a weak pole (|dS| 3e-3 at the TM20 frequency of a 20 x 12 mm box, 3e-4 at 1 %, < 1e-4 more than about 5 % away). They now take a value off the pole; the charge matrix of a fill and of the interpolation then agree to 3e-8.
+
 ## Validation baseline (keep these numbers when changing things)
 
 - εr=1 slab vs images: < 1e-6 (relative to 1/4πR), 1–30 GHz.

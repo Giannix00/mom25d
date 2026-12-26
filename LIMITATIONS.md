@@ -47,7 +47,8 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 | **Vias in a box** stay quasi-static: one uniform current per via, not coupled to the traces (D41, D53; the solver warns) | Coupling between lines through stitched ground 15-30 dB too high, power sum above 1; shunt via (0.3 mm, 0.254 mm of eps_r 3.66): inductance 16-35 % above openEMS at 12.75 GHz, 11-19 % below it in air | Leave out the box where the coupling matters: then full-wave vias are the default. With thick metal they are since D60 |
 | **Vias in a box**: the published curve (arXiv:2605.18492 Fig. 10) is not reproduced | S21 at 1 GHz -35 dB, paper -57 dB | openEMS of the same geometry agrees with mom25d (S21 1.0 dB rms, 1.8 dB max, 1-4 GHz; `Models/boxed_filter/crosscheck`), not with the paper |
 | Side walls, cover and floor losses: only the floor's (`ground_loss`) | Q of box modes too high | — |
-| Dense solver, no FreqInterp, no antipads / plane openings / thick metal | NotImplementedError | — |
+| Dense solver, no antipads / plane openings / thick metal | NotImplementedError | — |
+| Fills reused between frequencies (D65) only with a closed top and without vias or inner planes | Every frequency filled: slower, same result | — |
 
 ## Planes and openings
 
