@@ -1081,6 +1081,10 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - **False resonances removed from the box table** (`BoxTable(odd=...)`, test `test_no_false_resonance`): modes with m = 0 or n = 0 cancel between the four mirror terms of gV and gW, but only to the accuracy of
       table and quadrature, which left a weak pole (|dS| 3e-3 at the TM20 frequency of a 20 x 12 mm box, 3e-4 at 1 %, < 1e-4 more than about 5 % away). They now take a value off the pole; the charge matrix of a fill and of the interpolation then agree to 3e-8.
 
+66. **One absolute tolerance for via heights** (2026-12-26; `viawave.ZTOL` = 5e-12 m, tests `test_layers_of_any_thickness`, `test_shunt_via_in_a_substrate_of_any_thickness`). `section_pieces` rounds the ends of the
+    via pieces to 1e-12 m, `SectionKernels` looked for them among the interfaces within 1e-9 of the section height (7e-14 m for 0.07 mm): with computed thicknesses nothing matched, and the piece had no current and no
+    ring charge. Pieces that end off an interface now raise instead of losing their current.
+
 ## Validation baseline (keep these numbers when changing things)
 
 - εr=1 slab vs images: < 1e-6 (relative to 1/4πR), 1–30 GHz.

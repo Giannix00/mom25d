@@ -58,6 +58,9 @@ def _j0(x):
 ENDS = {"p": (-1.0, -1.0), "l": (1.0, -1.0)}  # upward current at the bottom, top of the piece
 
 
+ZTOL = 5e-12  # [m] heights closer than this are the same interface; section_pieces rounds them to 1e-12
+
+
 class SectionKernels:
     """Kernels of the via pieces of one stack section (a Stackup without inner planes) at one frequency.
 
@@ -81,8 +84,10 @@ class SectionKernels:
         # current of each function per layer: a + b z' (z' from the layer's bottom)
         self.a, self.b = np.zeros((nf, N)), np.zeros((nf, N))
         self.d = np.zeros((nf, self.nl))  # ring charges at the levels
-        tol = 1e-9 * self.z[-1]
+        tol = ZTOL
         for q, (zb, zt) in enumerate(self.spans):
+            if max(abs(self.z - zb).min(), abs(self.z - zt).min()) >= tol:  # its current would be dropped without a word
+                raise ValueError(f"via piece from {zb * 1e3:.6g} to {zt * 1e3:.6g} mm does not end on layer interfaces")
             for f, fn in enumerate("pl"):
                 sb, st = ENDS[fn]
                 for k in range(N):

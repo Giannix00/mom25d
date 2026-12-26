@@ -7,7 +7,7 @@ from scipy.special import hankel2
 
 from mom25d import Dielectric, Layout, Solver, Stackup, Substrate, mm
 from mom25d.constants import C0, MU0
-from mom25d.viawave import SectionKernels
+from mom25d.viawave import SectionKernels, section_pieces
 
 GHz = 1e9
 F = np.array([3.75, 8.25, 12.75]) * GHz
@@ -54,6 +54,52 @@ def test_kernels_in_air_vs_images():
                         ref = -k * k * (wz * cur(m, a)) @ G(r, z[:, None], y[None], 1) @ (wy * cur(n, b))
                         ref += rho(m, a) * rho(n, b) * (wz @ G(r, z[:, None], y[None], -1) @ wy)
                         assert abs(S.K(2 * m + a, 2 * n + b, np.array([r]))[0] - ref) < 1e-3
+
+
+def test_layers_of_any_thickness():
+    """Heights that are no whole number of picometres (0.17 / 3 mm): section_pieces rounds them, the kernels must still find the
+    interfaces. Before, a via piece could lose the current of a layer and its ring charge without a word."""
+    f = 20 * GHz
+    r = np.array([0.1, 1.0]) * mm
+    lost = 0
+    for t1, t2 in ((0.17 / 3, 0.34 / 3), (0.1 / 7, 0.9 / 7), (0.2 / 3, 0.1 / 3), (1 / 7, 1 / 3)):
+        def ker(d):
+            t = [(t1 + d) * mm, (t2 - d) * mm]
+            st = Stackup([Dielectric(t[0], 3.5), Dielectric(t[1], 3.5), Dielectric(0.05 * mm, 3.5)], {"a": 1, "b": 2}, "air")
+            (spans, _), = section_pieces(st, [(0.0, st.z[1]), (st.z[1], st.z[2]), (0.0, st.z[2])], np.ones(3, bool)).values()
+            assert len(spans) == 3
+            return SectionKernels(f, st, spans, 0.01)
+        S, R = ker(0.0), ker(round(t1, 6) - t1)  # R: the interface between moved by less than 1 nm to a whole number of pm
+        lost += any(abs(S.z - z).min() > 1e-9 * S.z[-1] for sp in S.spans for z in sp)
+        np.testing.assert_array_equal(S.d, R.d)
+        np.testing.assert_allclose(S.a, R.a, atol=1e-4)
+        for m in range(6):
+            np.testing.assert_allclose(S.D(m, 0, r), R.D(m, 0, r), rtol=1e-3, atol=1e-6)
+            for n in range(6):
+                np.testing.assert_allclose(S.K(m, n, r), R.K(m, n, r), rtol=1e-3, atol=1e-6)
+    assert lost >= 3  # the cases do test what they are for
+
+
+def test_shunt_via_in_a_substrate_of_any_thickness():
+    """0.2 / 3 mm: the whole via used to vanish (|S21| 0.98 instead of 0.012 at 15 GHz)."""
+    pytest.importorskip("triangle")
+    w, S = 0.15 * mm, []
+    for h in (0.2 / 3 * mm, 0.0666666667 * mm):
+        lay = Layout()
+        lay.add_rect(-2 * mm, -w / 2, 2 * mm, w / 2)
+        lay.add_port("P1", (-2 * mm, 0), "-x", w, 4 * mm)
+        lay.add_port("P2", (2 * mm, 0), "+x", w, 4 * mm)
+        lay.add_via(0, 0, drill=0.1 * mm, pad=w)
+        m = lay.mesh(0.15 * mm, 0.04 * mm, kind="tri")
+        S.append(Solver(m, Stackup([Dielectric(h, 3.5)], {"top": 1}), verbose=False).sweep(np.array([15 * GHz]), interp=None).S[0])
+    assert abs(S[0][1, 0]) < 0.02
+    np.testing.assert_allclose(S[0], S[1], atol=1e-5)
+
+
+def test_via_piece_off_the_interfaces_is_refused():
+    sec = Stackup([Dielectric(0.2 * mm, 3.5), Dielectric(0.3 * mm, 3.5)], {"m": 1}, "pec")
+    with pytest.raises(ValueError, match="layer interfaces"):
+        SectionKernels(20 * GHz, sec, [(0, 0.25 * mm)], None)
 
 
 def shunt(er, vias, split, drill=2 * 0.59017 * 0.26587 * mm):
