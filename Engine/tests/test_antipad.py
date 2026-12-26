@@ -51,14 +51,15 @@ def test_via_split_and_unknowns():
     Solver(m, plane_stack(), verbose=False)
     assert len(m.frills) == 1 and m.n_frills == M.FRILL_RINGS + 2 * M.FRILL_UNEVEN[0] * sum(M.FRILL_UNEVEN[1:])
     fr = m.frills[0]
-    up, low = m.via_segments[fr["seg_up"]], m.via_segments[fr["seg_low"]]
+    assert len(fr["seg_up"]) == len(fr["seg_low"]) == Solver.OPENING_FILAMENTS  # one frill for all filaments of the barrel
+    up, low = m.via_segments[fr["seg_up"][0]], m.via_segments[fr["seg_low"][0]]
     assert (up["top"], up["bottom"], low["top"], low["bottom"]) == ("top", "L2", "L2", "inner")
     assert up["bottom_tris"] is None and low["top_tris"] is None  # no charge at the plane
     assert m.n_unknowns == m.n_basis + m.n_vias + m.n_frills
     # without antipad= the via passes the plane as one segment
     m0 = transition(None)
     Solver(m0, plane_stack(), verbose=False)
-    assert m0.n_frills == 0 and m0.n_vias == m.n_vias - 1
+    assert m0.n_frills == 0 and m0.n_vias == m.n_vias - 2 * Solver.OPENING_FILAMENTS + 1
 
 
 def test_frill_capacitance_converges_and_falls_with_hole_size(monkeypatch):
@@ -111,3 +112,13 @@ def test_antipad_trend_vs_openems():
     # 0.7 mm: |S21| and phase close to openEMS
     np.testing.assert_allclose(np.abs(S[0.7][:, 1, 0]), np.abs(ref[0.7][1]), atol=0.025)
     assert np.all(np.abs(np.angle(S[0.7][:, 1, 0] / ref[0.7][1], deg=True)) < 1.5)
+
+
+def test_phase_of_one_via_vs_palace():
+    """S21 phase at 15 GHz of the via through a 0.7 mm hole alone: 3 mm of line on each side taken off with the solver's own phase constant.
+    Palace, taken off with straight lines of the same length: -19.5 deg, finer mesh -19.0 deg; before decision 67 -20.5 deg here."""
+    pytest.importorskip("triangle")
+    m = transition(0.7 * mm).layout.mesh(0.3 * mm, 0.05 * mm, kind="tri")
+    r = Solver(m, plane_stack(), verbose=False).sweep([15e9], interp=None)
+    ph = np.angle(r.S[0, 1, 0] * np.exp(1j * r.gamma[0].imag.sum() * 3e-3), deg=True)
+    assert abs(ph + 19.25) < 0.6

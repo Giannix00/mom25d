@@ -243,6 +243,11 @@ class Via:
             return self.antipad.get(plane)
         return self.antipad
 
+    @property
+    def has_antipad(self):
+        """True if the via has a modelled hole in at least one plane."""
+        return any(d is not None for d in self.antipad.values()) if isinstance(self.antipad, dict) else self.antipad is not None
+
 
 @dataclass
 class Pour:
@@ -981,7 +986,7 @@ class Mesh:
         for i, v in enumerate(self.vias):
             att = {}
             for li, name in enumerate(self.layer_names):
-                t = self._attach(v, li)
+                t = self._attach(v, li, None if whole is None else self.barrels[i])
                 if t.size:
                     att[name] = t
                 elif whole is not None and name in whole[i]:
@@ -1036,10 +1041,21 @@ class Mesh:
                           "keep one of each pair or move them apart", stacklevel=2)
         return [(i, j) for i, j, _ in new]
 
-    def _attach(self, v, li):
+    WALL_BAND = 0.13  # half width of the band round the wall of a barrel in an antipad where its current enters the copper, in radii
+
+    def _attach(self, v, li, barrel=None):
+        """Triangles of layer li that take the current of via v. barrel (split_barrels): (barrel, axis, radius) of a filament;
+        in a barrel that passes an antipad it is its sector of a narrow band along the wall."""
         on = self.tri_layer == li
         c = self.centroid
         x, y = v.xy
+        if barrel is not None and barrel[2] > 0.5 * v.drill and self.whole_vias[barrel[0]].has_antipad:
+            (bx, by), r = barrel[1:]
+            p, ref = (c[:, 0] - bx) + 1j * (c[:, 1] - by), (x - bx) + 1j * (y - by)
+            t = np.nonzero(on & (np.abs(np.abs(p) - r) <= self.WALL_BAND * r))[0]
+            t = t[np.abs(np.angle(p[t] / ref)) <= np.pi * 0.5 * v.drill / r * (1 + 1e-9)]
+            if t.size:
+                return t
         d2 = (c[:, 0] - x) ** 2 + (c[:, 1] - y) ** 2
         t = np.nonzero(on & (d2 < (v.drill / 2) ** 2))[0]
         if t.size == 0:
@@ -1056,10 +1072,13 @@ class Mesh:
         vias="auto" (n = 4, on this mesh object; whole_vias keeps the vias as drawn). n = 4 is converged on a
         fine mesh and within 8 % of it with cells as large as the drill; more filaments need cells below drill / 6.
         At an antipad the filaments share one frill of the barrel's radius: the barrel is one conductor, so they have the
-        same voltage to the plane and only their total current must continue; |S11| of a caged via is then worse than with one filament (decision 59),
-        which vias="auto" keeps there. Not for via ports. Call it before making the Solver. which: bool per via, those to split (default all)."""
-        which = [True] * len(self.vias) if which is None else list(which)
-        if n < 3:
+        same voltage to the plane and only their total current must continue. There vias="auto" takes 8: the capacitance of the barrel
+        to the planes is 1 % high with 4 and 0.2 % with 8 (decision 67). Their current enters the copper in a band along the barrel's
+        wall, each in its own sector. Not for via ports. Call it before making the Solver. n: one number, or one per via (1: not split).
+        which: bool per via, those to split (default all)."""
+        ns = [int(n)] * len(self.vias) if np.ndim(n) == 0 else [int(q) for q in n]
+        which = [q > 1 for q in ns] if which is None else list(which)
+        if min((q for q, w in zip(ns, which) if w), default=n if np.ndim(n) == 0 else 3) < 3:
             raise ValueError("split_barrels needs at least 3 filaments")
         if any(q["kind"] == "via" and which[q["via"]] for q in getattr(self.layout, "internal_ports", [])):
             raise NotImplementedError("split_barrels: via ports")
@@ -1072,12 +1091,13 @@ class Mesh:
                 self.barrels.append((g, v.xy, 0.5 * v.drill))
                 out.append(v)
                 continue
+            n = ns[g]
             for k in range(n):
                 self.barrels.append((g, v.xy, 0.5 * v.drill))
                 p = 2 * np.pi * (k + 0.5) / n
                 xy = (v.xy[0] + 0.5 * v.drill * np.cos(p), v.xy[1] + 0.5 * v.drill * np.sin(p))
                 out.append(Via(xy, v.drill / n, v.drill / n, v.name, v.top, v.bottom, v.connect, v.antipad))
-        self.barrel_split = n
+        self.barrel_split = max([q for q, w in zip(ns, which) if w], default=1)
         self._vias(out, [attach[g] for g, _, _ in self.barrels])
         return self
 

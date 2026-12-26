@@ -185,6 +185,8 @@ lay.add_via(2*mm, 0, 0.3*mm, top="top", bottom="gnd", connect=("L2",))  # ground
   1.2 mm +3.6 vs +4.1° (|S11| 0.10 vs 0.05). The part of the field that
   varies round the via (cos φ, sin φ, ...), which a trace over a large hole
   needs, is included (`uneven.py`, decisions 58 and 59): 20 more unknowns per hole.
+  The barrel has 8 filaments whose current enters the pad along its wall; `kind="tri"`
+  meshes put a ring of triangles there (decision 67).
   The plane has zero thickness.
 - Validation (`Engine/tests/test_planes.py`): each section equals its own stack to
   1e-12 (kernels) / 1e-6 (S); full-height via = closed-form radial line;

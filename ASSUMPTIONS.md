@@ -33,7 +33,8 @@ another solver: a difference may be one of these, not an error. Things that fail
 - **Quasi-static vias** in a shielding box or with `vias="quasi-static"`: in open sections (partial inductance of the barrel + image); in sections closed by two
   PEC planes they carry the parallel-plate TEM + TM_n modes, whose TEM real part is power lost to the infinite plate
   pair (D15, D18). No mutual inductance between vertical and horizontal currents (PEEC, D15). The barrel current is a
-  filament of the drill radius; a via attaches to the copper inside its hole.
+  filament of the drill radius; a via attaches to the copper inside its hole
+  (through an antipad: 8 filaments, attached along the wall, D67).
 - **Vias through a plane opening** (not connected): one quasi-static piece over their span, image in the plane below
   (D36).
 - **Antipads** (when given) are modelled with a ring-expanded frill field; otherwise a via passing a plane without

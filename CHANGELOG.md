@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Results change: vias through antipads** (decision 67), every via with `antipad=` and the default `vias="auto"`. The barrel now has 8 filaments, so its current may vary round the via; the current enters the pad
+  along the wall of the barrel, for which `kind="tri"` meshes get a ring of triangles there; the magnetic field of the via current is included at openings next to open or mixed layers; the ring functions are closer
+  together near the plane's edge. Caged via, 30 GHz, |S11| (linear) minus Palace for 1 / 2 / 3 / 5 / 10 planes, normal mesh: 0.017 / 0.019 / 0.022 / 0.030 / 0.037 -> 0.006 / 0.007 / 0.009 / 0.014 / 0.011. At 10 and
+  20 GHz on the normal mesh it is worse for many planes (10 planes, 20 GHz: 0.008 -> 0.023), where two errors used to cancel: with 0.12 mm cells 0.025 -> 0.013. S21 phase after 10 planes, 30 GHz: 2.9 -> 0.9 deg off.
+  About 15 % more unknowns in these small models (190 per via with two pads). The old filaments: `Solver.OPENING_FILAMENTS = 1`.
+- **Fixed: false resonance near 1 GHz of barrels split at an antipad** (decision 67), before only with `split_barrels()` called by hand: |S11| off by up to 0.02 within a few % of one frequency.
 - **Fixed: vias vanished when a layer thickness was no whole number of picometres** (decision 66), for example 0.2 / 3 mm; from thicknesses that are computed, not from round values in um or mil. Full-wave vias
   (the default since decision 53) lost all or part of their current without a word: a shunt via in a 0.2 / 3 mm substrate gave |S21| 0.98 instead of 0.012 at 15 GHz. Only where the layers between two planes
   add up to less than about 0.5 mm. Results with round thicknesses do not change. A via piece that does not end on a layer interface now raises ValueError.

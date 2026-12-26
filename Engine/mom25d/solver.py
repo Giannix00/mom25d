@@ -1077,11 +1077,12 @@ class Solver:
         self._pair_ports(pairs)
 
     AUTO_FILAMENTS = 4  # filaments per barrel with vias="auto"
+    OPENING_FILAMENTS = 8  # the same for a barrel that passes a plane through an antipad
 
     @classmethod
     def _auto_vias(cls, mesh, st):
-        """(mesh, vias) for vias="auto". Vias that pass a plane and via ports stay one filament: through one plane opening (0.7 mm,
-        15 GHz) four filaments put the phase of S21 5 deg from openEMS and Palace, one 2.6 deg (decision 53)."""
+        """(mesh, vias) for vias="auto". Via ports, and vias that pass a plane
+        without a given antipad, stay one filament; through given antipads a barrel gets 8 (decision 67)."""
         if not getattr(mesh, "n_vias", 0):
             return mesh, "quasi-static"
         if getattr(mesh, "box", None) is not None:
@@ -1093,12 +1094,16 @@ class Solver:
         if getattr(mesh, "barrel_split", 1) == 1:
             z = {**{n: st.level_z(n) for n in list(st.metals) + list(st.planes)}, "gnd": -1.0}
             ports = {q["via"] for q in getattr(mesh.layout, "internal_ports", []) if q["kind"] == "via"}
-            which = []
+            ns = []
             for k, v in enumerate(mesh.vias):
                 lo, hi = sorted((z.get(v.top, 0.0), z.get(v.bottom, 0.0)))
-                which.append(k not in ports and not any(lo < z[p] < hi for p in mesh.planes if p in st.planes and p not in v.connect))
-            if any(which):
-                mesh.split_barrels(cls.AUTO_FILAMENTS, which)
+                passed = [p for p in mesh.planes if p in st.planes and p not in v.connect and lo < z[p] < hi]
+                if k in ports or any(v.antipad_at(p) is None for p in passed):
+                    ns.append(1)
+                else:
+                    ns.append(cls.OPENING_FILAMENTS if passed else cls.AUTO_FILAMENTS)
+            if any(q > 1 for q in ns):
+                mesh.split_barrels(ns)
                 mesh.auto_split = True
         return mesh, "full"
 

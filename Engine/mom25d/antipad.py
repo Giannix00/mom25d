@@ -3,8 +3,8 @@
 The hole (drill radius a, antipad radius b, b << wavelength) is closed with
 PEC and replaced by equivalent magnetic currents carrying an axisymmetric
 aperture field E_r(r) = -dU/dr, a < r < b. The potential profile U(r) is
-expanded in `nr` piecewise-linear radial functions w_j (nodes geometrically
-spaced from a to b; w_0 = 1 inside the barrel radius a, U(b) = 0 at the
+expanded in `nr` piecewise-linear radial functions w_j (nodes from a to b,
+closer together towards b; w_0 = 1 inside the barrel radius a, U(b) = 0 at the
 plate edge) with unknown amplitudes V_j -- V_0 is the barrel-to-plane
 voltage. M = E x n faces each section (+M above, -M below). The via is split
 into two segments at the plane (no charge there). Testing the continuity of
@@ -19,8 +19,9 @@ with n the plate normal into the section and sigma_m the charge unknown m
 induces on that plate surface. Only w_0 sees the via current (the tents
 integrate dw/dr to zero). Charges couple through Phi_j(r) = Int sigma_1 w_j
 dA (sigma_1: plate charge of a unit point charge on a metal level, full-wave
-TM transfer of the section); vertical via currents in closed sections also
-through their TEM / TM_n E_z at the plate. C_jl are the frequency-dependent
+TM transfer of the section); vertical via currents also through their E_z at
+the plate (closed homogeneous sections: TEM / TM_n modes; other sections, with
+full-wave vias: the section's transmission line, `_vertical_layers`). C_jl are the frequency-dependent
 capacitances Int Y(k) w~_j w~_l J0(k d) k dk / 2 pi with the section's TM
 input admittance Y = eps0 k^2 y_in; in a closed section they include the
 radial TEM wave launched into the plate cavity (radiation).
@@ -52,7 +53,8 @@ _RQ, _WQ = np.polynomial.legendre.leggauss(24)
 
 
 def ring_nodes(a, b, nr):
-    return a * (b / a) ** (np.arange(nr + 1) / nr)
+    """Radii of the ring functions, closer together towards the plate's edge b, where the field goes like 1 / sqrt(b - r)."""
+    return a * (b / a) ** (1 - (1 - np.arange(nr + 1) / nr) ** 2)
 
 
 def ring_weight(j, r, nodes):
@@ -267,6 +269,8 @@ class FrillModel:
         qw = TRI7_W[None, :] * m.area[:, None]
         cen = m.centroid
         cache, self._spectra = {}, {}
+        self._sec, self._plate = None, {}
+        self.lin_ends = np.zeros((nv, nf), complex)  # end charges of the linear functions (+1 at both ends), for viawave.frill_coupling
         for k, fr in enumerate(self.frills):
             o, nr, nodes = self.offset[k], fr["nr"], self.nodes[k]
             xy = np.asarray(fr["xy"])
@@ -300,8 +304,10 @@ class FrillModel:
                 levels = [n for n in m.layer_names if level_sec[n] == s]
                 if levels and sub is not None:
                     self._charges(C, o, nr, fr, sub, levels, plate, kr, wk, wt, qp, qw, cen, geom, m)
-                if far == "pec":
+                if far == "pec" and not (getattr(sol, "vias_full", False) and _mixed(eps)):
                     self._vertical(C, o, nr, nodes, fr, s, sd, omega, geom, m, st)
+                elif getattr(sol, "vias_full", False) and geom.via_spans is not None:
+                    self._vertical_layers(C, o, nr, fr, s, sd, plate, omega, geom, sub, kr, wk, wt)
         if self.uneven is not None:
             self._k0 = k0
             self.uneven.blocks(greens, omega, C, F)
@@ -309,36 +315,76 @@ class FrillModel:
                 C[nb:] += self._uneven_vias(omega, geom)[:nv]
         return C, F
 
+    def _pieces(self, omega, geom):
+        """Via pieces of every section and their spectral kernels at this frequency (viawave.py), once per call of blocks()."""
+        if self._sec is None:
+            from .viawave import SectionKernels, section_pieces
+
+            st, nv = self.solver.stack, len(geom.via_spans)
+            op = np.zeros(nv, bool) if geom.via_open is None else np.asarray(geom.via_open, bool)
+            pieces = section_pieces(st, geom.via_spans, ~op)
+            self._sec = pieces, {s: SectionKernels(omega / (2 * np.pi), st.section_stack(s), sp, None) for s, (sp, _) in pieces.items()}
+        return self._sec
+
     def _uneven_vias(self, omega, geom):
         """Vertical currents and the uneven field, (2 nv, nf): pulses, then linear functions."""
-        from .viawave import SectionKernels, section_pieces
-
-        st, nv = self.solver.stack, len(geom.via_spans)
-        op = np.zeros(nv, bool) if geom.via_open is None else np.asarray(geom.via_open, bool)
-        pieces = section_pieces(st, geom.via_spans, ~op)
-        secs = {s: SectionKernels(omega / (2 * np.pi), st.section_stack(s), sp, None) for s, (sp, _) in pieces.items()}
-        self._uv = self.uneven.vertical(pieces, secs, np.array([v.xy for v in geom.vias], float).reshape(-1, 2), nv)
+        pieces, secs = self._pieces(omega, geom)
+        self._uv = self.uneven.vertical(pieces, secs, np.array([v.xy for v in geom.vias], float).reshape(-1, 2), len(geom.via_spans))
         return self._uv
+
+    def _vertical_layers(self, C, o, nr, fr, s, sd, plate, omega, geom, sub, kr, wk, wt):
+        """Uniform via currents in a section that is open or has different layers (decision 67): the current through the plate
+        from the section's transmission line, less the part of the charges at the ends of the pieces, which `_charges` has.
+        In a closed homogeneous section this is what `_vertical` gives."""
+        pieces, secs = self._pieces(omega, geom)
+        if s not in pieces:
+            return
+        key = (s, sd)
+        if key not in self._plate:
+            self._plate[key] = self.piece_current(secs[s], sub, kr, sd, plate)[0]
+        pc, w = self._plate[key], wt * (wk * kr / (2 * np.pi))
+        R = {}
+        for v, sn, _, _ in pieces[s][1]:
+            d = float(np.hypot(*(np.asarray(geom.vias[v].xy) - np.asarray(fr["xy"]))))
+            d = round(fr["a"] if d < fr["a"] * (1 + 1e-6) else d, 12)  # on the axis or on the barrel's wall: a ring of radius a
+            if d > fr["b"] + 15 * float(np.sum(secs[s].g.t)):
+                continue
+            if d not in R:
+                x = kr * d
+                J = j0(x.real).astype(complex)
+                J[x.imag != 0] = jv(0, x[x.imag != 0])
+                R[d] = (w * J) @ pc.T  # (nr, functions)
+            C[self.solver.mesh.n_basis + v, o:o + nr] += sd * R[d][:, 2 * sn]
+
+    @classmethod
+    def piece_current(cls, sec, sub, kr, sd, plate):
+        """viawave plate_current of the pieces less the part of the charges at their ends on metal levels. Those charges lie on the pad's
+        triangles, where they cancel the charge of the copper; taken at the filament itself, a loop of current through two filaments
+        kept a charge, which gave a false resonance near 1 GHz (decision 67)."""
+        pc, sp = sec.plate_current(kr, sd < 0)
+        if sub is not None:
+            line = cls._line(sub, kr)
+            for a, name in enumerate(sec.levels):
+                if name in sub.levels:
+                    pc = pc + sd * sec.d[:, a][:, None] * _plate_charge(*line, sub.levels.index(name), plate)
+        return pc, sp
+
+    @staticmethod
+    def _line(sub, kr):
+        Vh, Ve, u = sub._tl(kr)
+        e = np.exp(-2 * u * sub.t[:, None])
+        return Ve, sub.epsc[:, None] / u, (1 - e) / (1 + e), 2 * np.exp(-u * sub.t[:, None]) / (1 + e)
 
     def _charges(self, C, o, nr, fr, sub, levels, plate, kr, wk, wt, qp, qw, cen, geom, m):
         """Charge columns: C[:, ring j] += -Int (div f) Phi_j dA."""
         nb = m.n_basis
         xy = np.asarray(fr["xy"])
         rcut = fr["b"] + 15 * float(np.sum(sub.t))
-        Vh, Ve, u = sub._tl(kr)
-        y = sub.epsc[:, None] / u
-        x = u * sub.t[:, None]
-        e = np.exp(-2 * x)
-        Tt = (1 - e) / (1 + e)
-        Ss = 2 * np.exp(-x) / (1 + e)
+        line = self._line(sub, kr)
         rr = np.linspace(0, rcut, 160)
-        nl = len(sub.t)
         for name in levels:
             li = sub.levels.index(name)
-            if plate == "bottom":
-                sig = -y[0] * Ve[li, 1] * Ss[0] / Tt[0]
-            else:
-                sig = -y[nl - 1] * Ve[li, nl - 1] * Ss[nl - 1] / Tt[nl - 1]
+            sig = _plate_charge(*line, li, plate)
             # sig ~ exp(-k dz) (level to plate): most of the long real-axis
             # tail (kept for the ring self terms) contributes nothing here
             keep = np.abs(sig) > 1e-16 * np.abs(sig).max()
@@ -364,6 +410,7 @@ class FrillModel:
                 sel = pos >= 0
                 if sel.any():
                     C[nb:nb + geom.nv, o:o + nr] += -(geom.Dvia[pos[sel]].T @ iphi[sel])
+                    self.lin_ends[:, o:o + nr] += -(np.abs(geom.Dvia[pos[sel]]).T @ iphi[sel])
 
     def _vertical(self, C, o, nr, nodes, fr, s, sd, omega, geom, m, st):
         """Vertical via currents in the closed section s: jw Int sigma^A w_j dA,
@@ -413,6 +460,16 @@ class FrillModel:
                 G = np.outer(area, [_gn(nn, kt, d, np.array([dist]))[0] for nn in n])
             Az = -MU0 * (G @ (epsn / d * np.cos(kn * zp) * cn))  # (nr,) Int w_j A_z dA per unit current
             C[nb + mseg, o:o + nr] += 1j * omega * EPS0 * eps_s * (-1j * omega) * Az * nz
+
+
+def _mixed(eps):
+    return max(abs(e - eps[0]) for e in eps) > 1e-9
+
+
+def _plate_charge(Ve, y, Tt, Ss, li, plate):
+    """Spectrum of the charge on the plate below ("bottom") or above a section per unit charge on its level li."""
+    q, near = (0, 1) if plate == "bottom" else (len(Tt) - 1,) * 2
+    return -y[q] * Ve[li, near] * Ss[q] / Tt[q]
 
 
 def _gn(n, kt, d, r):

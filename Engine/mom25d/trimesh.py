@@ -258,6 +258,21 @@ def graded_size(fine, fine_cell, max_cell, slope=0.3):
     return f
 
 
+WALL_POINTS = 16  # corners of the two polygons along the wall of a via that passes an antipad: two per filament of the barrel (decision 67)
+
+
+def _wall_rings(v, vias, copper):
+    """Radii of the two polygons between which the current of a split barrel enters the copper; () where they do not fit."""
+    from shapely.geometry import Point
+
+    a = 0.5 * v.drill
+    for radii in ((0.87 * a, 1.13 * a), (0.87 * a, a)):
+        if copper.contains(Point(v.xy).buffer(radii[1], quad_segs=16)) and not any(
+                0 < np.hypot(w.xy[0] - v.xy[0], w.xy[1] - v.xy[1]) < 1.3 * (a + 0.5 * w.drill) for w in vias):
+            return radii
+    return ()
+
+
 def triangulate_layout(layout, max_cell, edge_cell=None, min_angle=20.0, max_aspect=5.0, size=None):
     """(nodes, tris, tri_layer, layer_names, port_cuts) for Mesh.
 
@@ -374,7 +389,11 @@ def triangulate_layout(layout, max_cell, edge_cell=None, min_angle=20.0, max_asp
             add(_densify(snap_to_feeds(ln), s_edge, fixed[:0], [], tol, False), False)
         for v in vias:
             c = Point(v.xy)
-            if interior is not None and interior.contains(c.buffer(v.drill / 2)):
+            rings = _wall_rings(v, vias, interior) if v.has_antipad and interior is not None else ()
+            for r in rings:
+                t = np.arange(WALL_POINTS + 1) * 2 * np.pi / WALL_POINTS
+                add(np.c_[v.xy[0] + r * np.cos(t), v.xy[1] + r * np.sin(t)], False)
+            if not rings and interior is not None and interior.contains(c.buffer(v.drill / 2)):
                 # hexagon: a few triangles inside the hole, little grading around it
                 a = np.arange(7) * np.pi / 3
                 ring = np.c_[v.xy[0] + 0.5 * v.drill * np.cos(a), v.xy[1] + 0.5 * v.drill * np.sin(a)]

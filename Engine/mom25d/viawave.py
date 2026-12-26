@@ -369,13 +369,13 @@ class ViaWave:
         cache = {}
         for k, fr in enumerate(fm.frills):
             o, nr, nodes = fm.offset[k], fr["nr"], fm.nodes[k]
-            for sd, s, eps, *_ in fm.sides[k]:
+            for sd, s, eps, _, _, plate in fm.sides[k]:
                 if s not in self.pieces:
                     continue
                 if (s, sd) not in cache:
                     sub = greens._sub.get(s) if hasattr(greens, "_sub") else None
                     kr, wk = fm._path(sub, eps, k0, 400.0 / amin, bmax)
-                    cache[s, sd] = (kr, wk, *self.secs[s].plate_current(kr, sd < 0))
+                    cache[s, sd] = (kr, wk, *fm.piece_current(self.secs[s], sub, kr, sd, plate))
                 kr, wk, pc, sp = cache[s, sd]
                 key = (s, sd, tuple(nodes))
                 if key not in cache:
@@ -395,7 +395,8 @@ class ViaWave:
                     for q in np.nonzero(dist == d)[0]:
                         v, sn, c0, c1 = rows[q]
                         Cl[v, o:o + nr] += sd * (c0 * R[:, 2 * sn] + c1 * R[:, 2 * sn + 1])
-        if fm.uneven is not None:  # FrillModel.blocks ran just before at the same frequency
+        Cl += fm.lin_ends  # FrillModel.blocks ran just before at the same frequency
+        if fm.uneven is not None:
             Cl += fm._uv[nv:]
         return Cl[self.lin]
 

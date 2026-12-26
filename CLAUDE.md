@@ -1085,6 +1085,25 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     via pieces to 1e-12 m, `SectionKernels` looked for them among the interfaces within 1e-9 of the section height (7e-14 m for 0.07 mm): with computed thicknesses nothing matched, and the piece had no current and no
     ring charge. Pieces that end off an interface now raise instead of losing their current.
 
+67. **Vias through antipads: 8 filaments and exact ends** (2026-12-27; `Solver.OPENING_FILAMENTS`, `Mesh._attach`, `trimesh._wall_rings`, `FrillModel._vertical_layers`, `antipad.ring_nodes`; tests from `test_wall_current_enters_the_pad_by_sectors` on).
+    - Main cause of the |S11| error at 30 GHz (decision 59, "why four make the inductance too small is not known"): the current that varies as cos phi round the barrel. It passes an opening with a factor 0.557 per plane (exact, multipole
+      solution of the closed section), 0.529 with one filament, 0.558 with 8. Capacitance of a barrel between two planes: one filament -10.9 %, 4 +1.0 %, 8 +0.2 %.
+    - 8 filaments alone make |S11| worse. They need (a) the current entering the pad in a band along the wall (0.87-1.13 radii), each filament in its own sector of 45 deg; (b) the magnetic part of the uniform current at the opening in open and
+      mixed sections, which `_vertical` left out or took with a mean eps_r; (c) ring nodes closer together towards the plane's edge.
+    - (a) needs a mesh that resolves the wall: with 0.25 mm cells and no ring 0.021 at 30 GHz, with the ring of 2 x 16 corners 0.006 (N 1267 -> 1441). Where the ring does not fit (small pad) it lies inside the wall; a grid mesh takes the cells
+      in the band, or the cell under the filament.
+    - |dS11| to Palace, 10 / 20 / 30 GHz. Cells 0.25 mm, before: 1 plane 0.006 0.010 0.017, 5: 0.006 0.001 0.030, 10: 0.013 0.008 0.037; now 0.007 0.009 0.006, 0.012 0.017 0.014, 0.021 0.023 0.011. Cells 0.12 mm, before: 10 planes
+      0.019 0.025 0.023; now 0.015 0.013 0.007. So the good values at 10-20 GHz before came from errors that cancel.
+    - Palace itself, 10 planes, order 2 (1.18 M unknowns) against order 3 on another mesh (2.01 M): |dS11| 0.0015 / 0.0045, dS21 0.15 / 0.45 deg at 10 / 30 GHz.
+    - **False resonance near 1 GHz with split barrels at an antipad** (test `test_no_charge_left_in_loops_through_filaments`; found because H-matrix and dense differed by 6e-3 at 0.99 GHz only). The end charge of a filament was taken on the
+      pad's triangles for the copper but at the filament itself for the openings (uneven field and linear functions), so a cos(m phi) loop through the barrel and the pad kept a charge: |S11| 0.003 to 0.030 between 0.975 and 0.99 GHz, 0.010
+      around it. Now both on the triangles (`FrillModel.piece_current`, `UnevenField.ends`, `lin_ends`); the inductance of such a loop is constant to 1e-4 from 0.2 to 2 GHz. S changes by less than 0.001 from 10 GHz up.
+    - Shapes (3, 1, 4) or (3, 3, 8) and 14 rings: 0.002 better at 10 GHz, not at 30 GHz; not worth 3 times the unknowns per opening.
+    - Transition of `test_antipad.py` (0.7 mm opening, 15 GHz): S21 phase minus openEMS went from -0.2 to +1.3 deg on the grid and from +0.8 to +1.9 deg on triangles, but that is the lines: openEMS' own phase constant is not known there.
+      Phase of the via alone (3 mm of line on each side taken off with the solver's own phase constant; Palace: transition less half of a straight top and a straight inner line of the same length) minus Palace at 3.5 / 9.5 / 11.5 / 15 GHz:
+      before -0.10 / -0.62 / -0.68 / -0.97 deg, now +0.06 / -0.02 / +0.09 / +0.16 deg on triangles (grid -1.85 -> -0.45 deg at 15 GHz). With a finer mesh Palace moves by 0.5 deg at 15 GHz (0.7 mm: before -1.4, now -0.3 deg on triangles).
+      Other openings, 15 GHz, triangles: 1.2 mm -1.13 -> +0.09 deg, 0.4 mm +0.44 -> +0.83 deg. Test `test_phase_of_one_via_vs_palace`. **Take the lines off before comparing phases below 2 deg.**
+
 ## Validation baseline (keep these numbers when changing things)
 
 - εr=1 slab vs images: < 1e-6 (relative to 1/4πR), 1–30 GHz.

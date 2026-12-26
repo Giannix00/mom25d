@@ -267,6 +267,7 @@ class UnevenField:
         tabs = {}
         qp = quad_points(m.verts, TRI7_BARY)
         nr, nq = self.spec[1:]
+        self.ends = np.zeros((2 * geom.nv, self.n0 + self.n), complex)
         for k, fr in enumerate(fm.frills):
             h, xy = self.hole[k], self.xy[k]
             for sd, s, eps, t, far, plate in fm.sides[k]:
@@ -314,12 +315,18 @@ class UnevenField:
                     rho = qp[on][:, None] - m.verts[on][:, :, None]  # (n, 3, 7, 2)
                     bt = geom.b[on]
                     ok = (bt >= 0) & full[bt]
+                    if geom.nv:
+                        pad = geom.pad_pos[on] >= 0
+                        D = np.zeros((2 * geom.nv, on.size))  # end charges per area: pulses +1 / -1, linear functions +1 at both ends
+                        D[:, pad] = np.hstack([geom.Dvia, np.abs(geom.Dvia)])[geom.pad_pos[on[pad]]].T
                     val = {mm: tabs[key][mm](r) for mm in self.ms}
                     der = {mm: tabs[key][mm](r, 1) for mm in self.ms}
                     for i, (kind, mm, j, sn) in enumerate(self.shapes):
                         c, dc = (np.sin(mm * ph), mm * np.cos(mm * ph)) if sn else (np.cos(mm * ph), -mm * np.sin(mm * ph))
                         _, row, _ = self.P[i]
                         P = val[mm][..., row] * (dc if kind == "h" else c)
+                        if geom.nv and pad.any():
+                            self.ends[:, self.n0 + k * self.ns + i] += D[:, pad] @ (P * w).sum(1)[pad]
                         v = geom.cV[on] * (P * w).sum(1)[:, None]
                         if kind == "h":
                             row = nr + nq + j
@@ -328,20 +335,21 @@ class UnevenField:
                         np.add.at(C[:, self.n0 + k * self.ns + i], bt[ok], v[ok])
 
     def vertical(self, pieces, secs, xy, nv):
-        """Coupling to the vertical currents, (2 nv, nf): pulses, then linear functions (columns of this class only).
+        """Coupling to the vertical currents, (2 nv, nf): pulses, then linear functions (columns of this class only), with the charges
+        at their ends on the pad's triangles from _traces.
         pieces, secs, xy: as in viawave.ViaWave."""
         fm = self.fm
-        out = np.zeros((2 * nv, self.n0 + self.n), complex)
+        out = self.ends.copy()
         nrq = self.spec[1] + self.spec[2]
         cache = {}
         for k in range(len(fm.frills)):
             h = self.hole[k]
-            for sd, s, *_ in fm.sides[k]:
+            for sd, s, _, _, _, plate in fm.sides[k]:
                 if s not in pieces or not pieces[s][1]:
                     continue
                 S = self._sides[s, sd]
                 if (s, sd) not in cache:
-                    cache[s, sd] = secs[s].plate_current(S["kr"], sd < 0)
+                    cache[s, sd] = fm.piece_current(secs[s], S["sub"], S["kr"], sd, plate)
                 pc, sp = cache[s, sd]
                 rows = pieces[s][1]
                 seg = np.array([q[0] for q in rows])

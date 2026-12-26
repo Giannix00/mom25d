@@ -191,15 +191,19 @@ def test_split_barrels_refuses_what_it_cannot_do():
 
 
 @pytest.mark.parametrize("method", ["pfft", "hmatrix"])
-@pytest.mark.parametrize("case", ["traces", "antipads", "thick"])
+@pytest.mark.parametrize("case", ["traces", "antipads", "openings", "thick"])
 def test_compressed_solvers_match_dense(case, method):
     """The linear functions as unknowns of the operator (decision 52) against their elimination in the dense solver: vias between
-    traces and ground (thin and thick copper), and pieces of a caged via that only meet antipads."""
+    traces and ground (thin and thick copper), pieces of a caged via that only meet antipads, and the default filaments of a via between
+    two lines."""
     pytest.importorskip("triangle")
     pytest.importorskip("numba")
     f = np.array([1, 10, 30]) * GHz
     if case == "antipads":
         s, _ = caged(3, f[1:2])
+        m, st = s.mesh, s.stack
+    elif case == "openings":
+        s, _ = through(2, [])
         m, st = s.mesh, s.stack
     else:
         lay = Layout()
@@ -297,15 +301,16 @@ def test_via_between_thick_levels_vs_palace():
 
 
 def test_default_vias():
-    """vias="auto": 4 filaments except in vias that pass a plane and via ports; an earlier split by the user is kept; a later quasi-static
+    """vias="auto": 4 filaments, 8 in a via through a given antipad, one in a via that passes a plane without one and in via ports; an earlier split by the user is kept; a later quasi-static
     Solver on the same mesh gets the vias as drawn; box: quasi-static with a warning."""
     from test_antipad import plane_stack, transition
 
     s = Solver(transition(0.7 * mm), plane_stack(), verbose=False)
     m = s.mesh
-    assert s.vias_full and len(m.vias) == 1 + 4 * 4 and len(m.whole_vias) == 5 and m.vias[0].drill == 0.3 * mm
+    assert s.vias_full and len(m.vias) == 8 + 4 * 4 and len(m.whole_vias) == 5 and m.vias[0].drill == 0.3 * mm / 8
     q = Solver(m, plane_stack(), verbose=False, vias="quasi-static")
-    assert len(q.mesh.vias) == 5 and not q.vias_full and len(s.mesh.vias) == 17
+    assert len(q.mesh.vias) == 5 and not q.vias_full and len(s.mesh.vias) == 24
+    assert len(Solver(transition(None), plane_stack(), verbose=False).mesh.vias) == 1 + 4 * 4
     assert len(Solver(transition(None).split_barrels(3), plane_stack(), verbose=False).mesh.vias) == 15
     sub = Substrate(3.66, H, 0.0037)
 
@@ -347,3 +352,98 @@ def test_default_vias_fall_back_with_a_warning():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         Solver(m, st, verbose=False, vias="quasi-static")
+
+
+def through(planes, f, cell=0.25, edge=0.06):
+    """Caged via from the top line through `planes` openings of 1.2 mm to a line on the lowest level, ground 2 mm below (decision 67)."""
+    w, n = 0.36 * mm, planes + 1
+    st = Stackup([Dielectric(2 * mm, 1.0, 1e-5)] + [Dielectric(0.17 * mm, 3.4, 0.004)] * n, {"L1": n + 1, "LB": 1}, "air",
+                 planes={f"P{k}": k for k in range(2, n + 1)})
+    lay, pl = Layout(), [f"P{k}" for k in range(2, n + 1)]
+    for p in pl:
+        lay.add_plane(p)
+    lay.add_rect(-2 * mm, -w / 2, 0, w / 2, layer="L1")
+    lay.add_rect(0, -w / 2, 2 * mm, w / 2, layer="LB")
+    lay.add_port("1", (-2 * mm, 0), "-x", w, 8 * mm, layer="L1", margin=1.2 * mm)
+    lay.add_port("2", (2 * mm, 0), "+x", w, 8 * mm, layer="LB", margin=1.2 * mm)
+    lay.add_via(0, 0, drill=0.3 * mm, pad=0.5 * mm, top="L1", bottom="LB", antipad=1.2 * mm)
+    for a in np.pi / 6 + np.arange(6 if planes > 1 else 0) * np.pi / 3:
+        lay.add_via(0.9 * mm * np.cos(a), 0.9 * mm * np.sin(a), drill=0.3 * mm, pad=0.3 * mm, top=pl[-1], bottom=pl[0], connect=tuple(pl[1:-1]))
+    s = Solver(lay.mesh(cell * mm, edge * mm, kind="tri"), st, verbose=False)
+    return s, s.sweep(np.asarray(f), interp=None)
+
+
+def test_wall_current_enters_the_pad_by_sectors():
+    """The mesher puts a ring of triangles along the wall of a via through an antipad; every filament has its own four of them."""
+    pytest.importorskip("triangle")
+    s, _ = through(2, [])
+    m = s.mesh
+    for end in ("top_tris", "bottom_tris"):
+        own = [g[end] for g in m.via_segments if m.barrels[g["via"]][0] == 0 and g[end] is not None]
+        assert [len(t) for t in own] == [4] * 8 and len(np.unique(np.concatenate(own))) == 32
+        area = [m.area[t].sum() for t in own]
+        assert max(area) < 1.02 * min(area)
+
+
+def test_uniform_current_at_an_opening_both_ways():
+    """Uniform via current -> antipad ring functions in a closed homogeneous section: transmission line (_vertical_layers) against the modes (_vertical)."""
+    pytest.importorskip("triangle")
+    from mom25d.antipad import FrillModel
+
+    s, _ = through(3, [])
+    g = s.greens(20 * GHz)
+    old = FrillModel._vertical
+    C, _ = FrillModel(s).blocks(g, g.omega)
+    try:
+        def swap(self, C, o, nr, nodes, fr, sec, sd, omega, geom, m, st):
+            eps = [L.eps_r * (1 - 1j * L.tand) for L in st.layers[st.bounds[sec]:st.bounds[sec + 1]]]
+            plate = "bottom" if sd > 0 else "top"
+            kr, wk = self._path(None, np.array(eps), omega / C0, 400 / fr["a"], fr["b"])
+            self._vertical_layers(C, o, nr, fr, sec, sd, plate, omega, geom, None, kr, wk, self.ring_spectra(kr, self.nodes[0]))
+        FrillModel._vertical = swap
+        D, _ = FrillModel(s).blocks(g, g.omega)
+    finally:
+        FrillModel._vertical = old
+    nb = s.mesh.n_basis
+    seg = [k for k, q in enumerate(s.mesh.via_segments) if s.mesh.barrels[q["via"]][0] == 0]
+    C, D = (q[nb + np.array(seg)][:, :s.mesh.frills[0]["nr"] * 3] for q in (C, D))
+    assert np.abs(C - D).max() < 2e-3 * np.abs(C).max()
+
+
+# S11 (mean of both ports) and S21 of `through`, reference planes 2 mm from the via, lines' own impedance: Palace (order 2)
+PALACE_THROUGH = {1: [(0.1956 + 0.0210j, 0.0856 - 0.9690j), (-0.4120 - 0.1393j, -0.2733 + 0.8381j)],
+                  3: [(0.1276 + 0.0038j, -0.0036 - 0.9844j), (-0.1460 - 0.0036j, 0.0217 + 0.9712j)]}  # 10, 30 GHz
+
+
+@pytest.mark.parametrize("planes", [1, 3])
+def test_via_through_openings_vs_palace(planes):
+    pytest.importorskip("triangle")
+    s, r = through(planes, [10 * GHz, 30 * GHz])
+    for S, (s11, s21) in zip(r.S, PALACE_THROUGH[planes]):
+        assert abs(0.5 * (S[0, 0] + S[1, 1]) - s11) < 0.015
+        assert abs(np.angle(S[1, 0] / s21, deg=True)) < 1.0
+        assert np.linalg.norm(S, 2) < 1.002
+
+
+@pytest.mark.parametrize("filaments", [4, 8])
+def test_no_charge_left_in_loops_through_filaments(filaments):
+    """A cos(m phi) current round a barrel that meets a pad and an antipad is a loop: at low frequencies its impedance is that of one inductance.
+    With the end charges of the filaments taken at two places it had a false resonance near 1 GHz (decision 67)."""
+    pytest.importorskip("triangle")
+    s, _ = through(1, [])
+    m = s.mesh
+    if filaments != 8:
+        m = Solver(m.unsplit_barrels().split_barrels(filaments), s.stack, verbose=False, vias="full")
+        s, m = m, m.mesh
+    seg = [k for k, g in enumerate(m.via_segments) if g["top"] == "L1"]
+    ph = 2 * np.pi * (np.arange(filaments) + 0.5) / filaments
+    L = []
+    for f in (0.2 * GHz, 1 * GHz, 5 * GHz):
+        Z = s.impedance(f, s.greens(f))
+        Z = Z[0] if isinstance(Z, tuple) else Z
+        d = 1 / np.sqrt(np.abs(np.diag(Z)))
+        B = np.zeros((len(Z), 2), complex)
+        B[m.n_basis + np.array(seg)] = np.stack([np.cos(ph), np.cos(2 * ph + 0.3)], 1)
+        L.append(1 / ((B.T * d) @ np.linalg.solve(Z * np.outer(d, d), d[:, None] * B)).diagonal() / (2j * np.pi * f))
+    L = np.array(L).real
+    assert np.all(L > 0) and np.abs(L / L[1] - 1).max() < 2e-3
