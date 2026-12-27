@@ -47,7 +47,8 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 | **Vias in a box**: the published curve (arXiv:2605.18492 Fig. 10) is not reproduced | S21 at 1 GHz -35 dB, paper -57 dB | openEMS of the same geometry agrees with mom25d (S21 1.0 dB rms, 1.8 dB max, 1-4 GHz; `Models/boxed_filter/crosscheck`), not with the paper |
 | Side walls, cover and floor losses: only the floor's (`ground_loss`) | Q of box modes too high | — |
 | Dense solver, no antipads / plane openings / thick metal | NotImplementedError | — |
-| Fills reused between frequencies (D65) only with a closed top and without vias or inner planes | Every frequency filled: slower, same result | — |
+| Fills reused between frequencies (D65, D83) only with a closed top and without inner planes, quasi-static vias or `f_ref` | Every frequency filled: slower, same result | `sweep(adaptive=1e-3)` |
+| Fills reused, lossless box (D83) | Very sharp resonances sit up to 2e-5 of their frequency off: \|dS\| 5e-3 at one frequency on such a flank | Give the dielectrics their loss, or `interp=None` |
 
 ## Planes and openings
 

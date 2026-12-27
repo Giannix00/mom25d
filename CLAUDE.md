@@ -1193,7 +1193,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     as a whole, with the weights of A and K, so that loops through vias keep no charge, and **before** the linear via functions are eliminated: that Schur step is not linear in Z. Wall loss is added exactly afterwards.
     - Planning: the via kernels are checked mode by mode like the others, and also against their change from static (`VIA_TOL` 1e-2), which is the inductance of a loop through vias at the low end. Kernels that are zero but for rounding must not count.
     - A box filled with one dielectric has modes with a vertical field only (TM_mn0): flat copper does not see them, vias do; `plan` adds their poles.
-    - 49 frequencies, 2-26 GHz: N 627 69 -> 18 s, N 921 128 -> 19 s, N 1309 187 -> 39 s, N 1515 261 -> 54 s. |dS| <= 2e-5 against exact fills (1e-4 at one point of a resonator in a lossless box), <= 1e-5 from 50 MHz on.
+    - 49 frequencies, 2-26 GHz: N 627 69 -> 18 s, N 921 128 -> 19 s, N 1309 187 -> 39 s, N 1515 261 -> 54 s. |dS| <= 2e-5 against exact fills (lossless boxes: 1e-4, and 5e-3 on the flank of one resonance a few tens of MHz wide, which moves by 2e-5 of its frequency), <= 1e-5 from 50 MHz on.
     - Still filled at every frequency: open top (cuts, not only poles), inner planes / antipads, quasi-static vias, `f_ref`. There `sweep(adaptive=1e-3)` solves 13-16 of 49 points, |dS| up to 2e-4.
 
 ## Validation baseline (keep these numbers when changing things)
