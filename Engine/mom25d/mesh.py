@@ -439,22 +439,34 @@ class Layout:
         self.internal_ports.append(dict(kind="gap", name=name, z_ref=float(z_ref)))
         return g
 
-    def add_via_port(self, name, via, z_ref=50.0):
-        """Internal port at the bottom of a via that ends on the ground plane
-        ("gnd"): a delta gap between the barrel and the plane, i.e. the via
-        is fed through a hole in the ground (a coax-like port seen from the
-        layout side; the hole's own capacitance is not modelled). `via`:
-        index into Layout.vias, or the Via. Voltage barrel -> ground, port
-        current flowing down the via. Two halves of a board split at a
-        plane are joined by connecting their via ports (network.connect)."""
+    def add_via_port(self, name, via, z_ref=50.0, at=None):
+        """Internal port where a via meets a solid plane: a delta gap between
+        the barrel and the plane, i.e. the via is fed through a hole in the
+        plane (a coax-like port seen from the layout side; the hole's own
+        capacitance is not modelled). `via`: index into Layout.vias, or the
+        Via. `at`: the via's end that is the port, "gnd" or a plane declared
+        with add_plane (above or below the via); None: the ground plane if
+        the via ends there, else its only end on a plane. Voltage barrel ->
+        plane, port current flowing from the barrel into the plane. A top
+        ground: declare it as a plane with a layer (e.g. air) on it, a
+        Stackup cover (top="pec") has no name a via can end on. Two halves
+        of a board split at a plane are joined by connecting their via ports
+        (network.connect)."""
         k = via if isinstance(via, (int, np.integer)) else next(i for i, v in enumerate(self.vias) if v is via)
         v = self.vias[k]
-        if v.bottom != "gnd":
-            raise ValueError(f"via port {name!r}: the via must end on the ground plane (bottom='gnd')")
+        ends = [n for n in (v.bottom, v.top) if n == "gnd" or n in self.planes]
+        if at is None:
+            if not ends:
+                raise ValueError(f"via port {name!r}: the via must end on the ground plane (bottom='gnd') or on a declared plane")
+            if len(ends) > 1 and "gnd" not in ends:
+                raise ValueError(f"via port {name!r}: the via ends on two planes, choose one with at=")
+            at = "gnd" if "gnd" in ends else ends[0]
+        elif at not in ends:
+            raise ValueError(f"via port {name!r}: the via does not end on a plane {at!r} (its ends on planes: {ends})")
         names = [q.name for q in self.lumped] + [q.name for q in self.ports] + [q["name"] for q in self.internal_ports]
         if name in names:
             raise ValueError(f"name {name!r} already used")
-        self.internal_ports.append(dict(kind="via", name=name, via=int(k), z_ref=float(z_ref)))
+        self.internal_ports.append(dict(kind="via", name=name, via=int(k), at=at, z_ref=float(z_ref)))
         return k
 
     def add_box(self, x0, y0, x1, y1):
@@ -1275,8 +1287,8 @@ class Mesh:
     def internal_port_vectors(self):
         """(N_unknowns x n_internal) delta-gap vectors of the layout's
         internal ports (Layout.add_gap_port / add_via_port): a gap port's
-        gap cut (as lumped_vectors, current a -> b), a via port's bottom
-        segment (current flowing down into the ground plane)."""
+        gap cut (as lumped_vectors, current a -> b), a via port's end
+        segment (current flowing from the barrel into the plane)."""
         ips = list(getattr(self.layout, "internal_ports", []))
         names = [q.name for q in getattr(self.layout, "lumped", [])]
         Lm = self.lumped_vectors() if names else None
@@ -1301,10 +1313,12 @@ class Mesh:
             else:
                 b = getattr(self, "barrels", None)  # split_barrels: position of the port's via among the filaments
                 iv = ip["via"] if b is None else [g for g, _, _ in b].index(ip["via"])
-                seg = [i for i, g in enumerate(self.via_segments) if g["via"] == iv and g["bottom"] == "gnd"]
+                at = ip.get("at", "gnd")
+                seg = [(i, sg) for i, g in enumerate(self.via_segments) if g["via"] == iv
+                       for e, sg in (("bottom", 1.0), ("top", -1.0)) if g[e] == at]
                 if len(seg) != 1:
-                    raise ValueError(f"via port {ip['name']}: no via segment ending on the ground plane")
-                out[self.n_basis + seg[0], k] = 1.0
+                    raise ValueError(f"via port {ip['name']}: no via segment ending on {at!r}")
+                out[self.n_basis + seg[0][0], k] = seg[0][1]  # segment currents count down; the port's flows into the plane
         return out
 
     def lumped_vectors(self):

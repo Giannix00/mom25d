@@ -1204,6 +1204,12 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Lines solved with mom25d as drawn (before decision 68): the mesh's share too. `edge_growth=0`, or a new fit. The port voltage changed as well (decision 69), so the line's Z0 is not what it was fitted to: a GCPW with two sheets and 0.10 mm edge cells
       now reads 2.5 % below the fitted value. Better: no offset and `add_thickness(t=)`: within 0.2 % of the 2-D solver.
     - `rfpcb` meshed with `edge_growth=0` in the first version of decision 68, on the wrong assumption that its offset was of the second kind. Results (.npz) keep their `edge_growth`; error boxes and sections with different ones are refused.
+86. **Via ports at any solid plane** (2026-12-27; `Layout.add_via_port(name, via, at=)`, tests `test_via_port_at_a_top_plane`, `test_via_ports_in_both_grounds`, `test_via_port_ends`). The port could only sit where a via meets the ground plane. A via can end on any declared
+    plane, so the port vector now takes the segment that ends there: +1 at the lower end, -1 at the upper one (segment currents count down), i.e. always barrel -> plane. No new kernel. A via may have a port at both ends.
+    - Top ground: a plane with a layer (air) on it, `Stackup([..., Dielectric(1e-3, 1.0)], planes={"TG": n})`. The cover of `top="pec"` has no name a via can end on.
+    - Check: ports in the plane above against the same board upside down with its ports in the ground, 1-30 GHz, with and without a plane passed through antipads: |dS| < 1e-7. Dense, H-matrix and FFT solver agree within 3e-5.
+    - As before: the hole in the plane (its capacitance, the coax behind it) is not in the model, the barrel is one filament.
+
 
 ## Validation baseline (keep these numbers when changing things)
 

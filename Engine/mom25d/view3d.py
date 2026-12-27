@@ -239,6 +239,13 @@ class Scene:
                                        a=[round((x + d[0]) / MM, 4), round((y + d[1]) / MM, 4)],
                                        b=[round((x - d[0]) / MM, 4), round((y - d[1]) / MM, 4)],
                                        ref=[round(x / MM, 4), round(y / MM, 4)], w=round(ip["width"] / MM, 4)))
+            elif ip["kind"] == "via":  # delta gap between a barrel and the plane it ends on
+                v = m.layout.vias[ip["via"]]
+                at = ip.get("at", "gnd")
+                x, y, e = v.xy[0], v.xy[1], v.drill
+                self.ports.append(dict(name=ip["name"], layer=at, z=self.zd(st.level_z(at)),
+                                       a=[round((x - e) / MM, 4), round(y / MM, 4)], b=[round((x + e) / MM, 4), round(y / MM, 4)],
+                                       ref=[round(x / MM, 4), round(y / MM, 4)], w=round(2 * e / MM, 4)))
         self.parts = []
         for q in getattr(m.layout, "lumped", []):
             val = solver.values.get(q.name, q.value) if hasattr(solver, "values") else q.value

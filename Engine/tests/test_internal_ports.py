@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from mom25d import GHz, Layout, Solver, Substrate, mm
+from mom25d.layered import Dielectric, Stackup
 from mom25d.lumped import R
 
 from test_antipad import plane_stack
@@ -106,6 +107,76 @@ def test_internal_ports_only():
     assert res.port_names == ["A", "B"]
     assert S[0, 1] == pytest.approx(S[1, 0], abs=3e-3)
     assert abs(S[1, 0]) > 0.7
+
+
+def between_grounds(ends, w=0.25 * mm, inner=()):
+    """Line of 6 mm on "sig" with a via port at each end of it: [(x [mm], plane)]. A plane "TG" is above the line, "gnd" below."""
+    lay = Layout()
+    for p in {e for _, e in ends if e != "gnd"} | set(inner):
+        lay.add_plane(p)
+    lay.add_rect(-3 * mm, -w / 2, 3 * mm, w / 2, layer="sig")
+    for i, (x, e) in enumerate(ends):
+        top, bottom = ("sig", e) if e == "gnd" else (e, "sig")
+        k = lay.add_via(x * mm, 0, drill=0.2 * mm, pad=w, top=top, bottom=bottom, antipad=0.5 * mm if inner else None)
+        lay.add_via_port(f"V{i}", k)
+    return lay.mesh(0.25 * mm, 0.06 * mm)
+
+
+A, B, C, AIR = Dielectric(0.2 * mm, 3.66, 0.004), Dielectric(0.35 * mm, 3.0, 0.002), Dielectric(0.15 * mm, 3.4, 0.003), Dielectric(1 * mm, 1.0)
+
+
+@pytest.mark.parametrize("inner", [False, True])
+def test_via_port_at_a_top_plane(inner):
+    """Ports in the plane above the line against the same board upside down, with its ports in the ground plane: without and with a
+    further plane the vias pass through antipads."""
+    f = np.array([1, 10, 30]) * GHz
+    if inner:
+        up = Stackup([A, B, C, AIR], {"sig": 1}, "air", planes={"L2": 2, "TG": 3}, ground_loss=False)
+        down = Stackup([C, B, A], {"sig": 2}, "pec", planes={"L2": 1}, ground_loss=False)
+    else:
+        up = Stackup([A, B, AIR], {"sig": 1}, "air", planes={"TG": 2}, ground_loss=False)
+        down = Stackup([B, A], {"sig": 1}, "pec", ground_loss=False)
+    planes = ["L2"] if inner else []
+    S = [Solver(between_grounds([(-2.8, e), (2.8, e)], inner=planes), st, verbose=False).sweep(f, interp=None).S
+         for e, st in (("TG", up), ("gnd", down))]
+    np.testing.assert_allclose(S[0], S[1], atol=1e-7)
+    assert abs(S[0][0, 1, 0]) > 0.95  # connected through at 1 GHz
+
+
+@pytest.mark.parametrize("method", ["dense", "hmatrix", "pfft"])
+def test_via_ports_in_both_grounds(method):
+    """In through the ground plane, out through the plane above: reciprocal, passive, and with the top port shorted the plain via to that plane."""
+    if method != "dense":
+        pytest.importorskip("numba")
+    st = Stackup([A, B, AIR], {"sig": 1}, "air", planes={"TG": 2}, ground_loss=False)
+    f = np.array([5, 20]) * GHz
+    m = between_grounds([(-2.8, "gnd"), (2.8, "TG")])
+    S = Solver(m, st, verbose=False, method=method).sweep(f, interp=None).S
+    assert reciprocal(S, 1e-5) and np.linalg.svd(S, compute_uv=False).max() < 1
+    assert np.all(abs(S[:, 1, 0]) > 0.8)
+    assert np.real(S[0, 1, 0] * np.exp(1j * 2 * np.pi * f[0] * 5.6e-3 * np.sqrt(3.4) / 299792458)) > 0  # both voltages barrel -> plane
+    m.layout.internal_ports.pop()
+    ref = Solver(m, st, verbose=False, method=method, vias="full").sweep(f, interp=None).S  # one filament, as the via of a port
+    np.testing.assert_allclose(terminate(S, 1, -np.ones(2)), ref, atol=1e-4)
+
+
+def test_via_port_ends():
+    lay = Layout().add_plane("TG").add_plane("L2")
+    lay.add_rect(-1 * mm, -1 * mm, 1 * mm, 1 * mm, layer="sig")
+    lay.add_via(0, 0, 0.2 * mm, top="TG", bottom="gnd")
+    lay.add_via(0.5 * mm, 0, 0.2 * mm, top="TG", bottom="sig")
+    lay.add_via(-0.5 * mm, 0, 0.2 * mm, top="TG", bottom="L2")
+    lay.add_via_port("A", 0)
+    lay.add_via_port("B", 0, at="TG")
+    lay.add_via_port("C", 1)
+    assert [q["at"] for q in lay.internal_ports] == ["gnd", "TG", "TG"]
+    with pytest.raises(ValueError, match="two planes"):
+        lay.add_via_port("D", 2)
+    with pytest.raises(ValueError, match="does not end on"):
+        lay.add_via_port("D", 1, at="gnd")
+    lay.add_via(0, 0.5 * mm, 0.2 * mm, top="sig2", bottom="sig")
+    with pytest.raises(ValueError, match="declared plane"):
+        lay.add_via_port("D", 3)
 
 
 def test_per_plane_antipad():
