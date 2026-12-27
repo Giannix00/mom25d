@@ -198,7 +198,7 @@ class UnevenField:
             sub = greens._sub.get(s) if hasattr(greens, "_sub") else None
             amin, bmax = min(fr["a"] for fr in fm.frills), max(fr["b"] for fr in fm.frills)
             kr, wk = fm._path(sub, eps, k0, min(400.0 / amin, max(h.kmax for h in self.hole)), bmax)
-            sec = fm.solver.stack.section_stack(s)
+            sec = fm.stack.section_stack(s)
             yh, ye = _input_admittance(sec, kr, k0, "up" if sd > 0 else "dn")
             tr = None
             if far == "pec":
@@ -290,7 +290,7 @@ class UnevenField:
         """<f, E_g> of the traces on every level of the two sections at each antipad."""
         fm = self.fm
         sol = fm.solver
-        st, m, geom = sol.stack, sol.mesh, sol.via_geometry()
+        st, m, geom = fm.stack, sol.mesh, sol.via_geometry()
         k0 = None
         tabs = {}
         qp = quad_points(m.verts, TRI7_BARY)

@@ -217,13 +217,17 @@ class FrillModel:
         self.offset = np.cumsum([0] + [fr["nr"] for fr in self.frills])  # first unknown of each
         self.nf = getattr(m, "n_frills", int(self.offset[-1]))  # rings, then the uneven part of the field (uneven.py)
         self.nodes = [ring_nodes(fr["a"], fr["b"], fr["nr"]) for fr in self.frills]
-        self.sides = [[(sd, *_section_side(st, fr["plane"], sd)) for sd in (1, -1)]
-                      for fr in self.frills]
+        self._at(st)
         self.uneven = None
         if self.nf > self.offset[-1]:
             from .uneven import UnevenField
 
             self.uneven = UnevenField(self, m.frill_uneven)
+
+    def _at(self, st):
+        """The stack at the frequency going on, and what every antipad has on its two sides."""
+        self.stack = st
+        self.sides = [[(sd, *_section_side(st, fr["plane"], sd)) for sd in (1, -1)] for fr in self.frills]
 
     def _path(self, sub, eps, k0, extra_to, bmax):
         """Sommerfeld path (the section's LayeredGreens one if any), extended
@@ -260,7 +264,10 @@ class FrillModel:
 
     def blocks(self, greens, omega):
         """C (N_J x nf) and F = jw C_ff (nf x nf) at one frequency."""
-        sol, st, m = self.solver, self.solver.stack, self.solver.mesh
+        sol, m = self.solver, self.solver.mesh
+        st = sol.stack.at(omega / (2 * np.pi))
+        if st is not self.stack:
+            self._at(st)
         geom = sol.via_geometry()
         nb, nv, nf = m.n_basis, m.n_vias, self.nf
         k0 = omega / C0
@@ -324,7 +331,7 @@ class FrillModel:
         if self._sec is None:
             from .viawave import SectionKernels, section_pieces
 
-            st, nv = self.solver.stack, len(geom.via_spans)
+            st, nv = self.stack, len(geom.via_spans)
             op = np.zeros(nv, bool) if geom.via_open is None else np.asarray(geom.via_open, bool)
             pieces = section_pieces(st, geom.via_spans, ~op)
             self._sec = pieces, {s: SectionKernels(omega / (2 * np.pi), st.section_stack(s), sp, None) for s, (sp, _) in pieces.items()}

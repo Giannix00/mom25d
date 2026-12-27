@@ -17,6 +17,7 @@
 - **Results change: box-wall ports de-embedded** (decision 77): the capacitance of the port's gap (50 fF for a 0.55 mm line on 0.254 mm of eps_r 3.66, more with finer cells) is taken off. |S11| of a matched line at 20 GHz: -12 -> below -46 dB.
   As before: `add_box_port(..., deembed=False)`.
 - **Stitched boards below 0.3 GHz: 2-3 times faster** with the FFT solver (N 8405: 20 -> 8 s per frequency), same result.
+- **New: foil roughness and causal dispersion** (decision 78): `Stackup(roughness=2e-6)` (Rz [m], or radius and area ratio of Huray's spheres) and `Dielectric(t, eps_r, tand, f_ref=10e9)` (wideband Debye). Off by default.
 - **New warning "feeds side by side"** for parallel feeds closer than 8 line heights that are not given as `pairs=`: their coupling is not taken off, so crosstalk comes out 3-10 dB too high.
 - **`add_thickness(..., t=)`** (decision 68): with the copper thickness given, the correction also covers the side walls (C was 1-8 % too low).
 - **Results change: vias through antipads** (decision 67), every via with `antipad=` and the default `vias="auto"`. The barrel now has 8 filaments, so its current may vary round the via; the current enters the pad

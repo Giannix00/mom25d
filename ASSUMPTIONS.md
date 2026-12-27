@@ -15,8 +15,8 @@ another solver: a difference may be one of these, not an error. Things that fail
   the thickness enters only through the surface impedance; a thin-sheet edge offset (e.g. `EDGE_DELTA`) may be used
   (worked out with `edge_growth=0`: not with both) to give the sheet line the thick line's Z0 — that is a fit, not physics.
 - **Planar layout**: copper lies on discrete metal levels; vertical current flows only in vias and thick-metal walls.
-- **Materials**: homogeneous, isotropic layers with a frequency-independent eps_r and tan d (no Djordjevic-Sarkar
-  dispersion unless the user changes eps per frequency); copper conductivity sigma, smooth (no roughness model).
+- **Materials**: homogeneous, isotropic layers; eps_r and tan d constant, or with `Dielectric(f_ref=)` wideband Debye through the values
+  at f_ref; copper conductivity sigma, smooth unless `Stackup(roughness=)` is given (Huray, D78).
 - Plane openings are closed with PEC and replaced by magnetic currents on their own mesh (equivalence principle, D33).
 
 ## Fields and currents

@@ -122,6 +122,8 @@ class BoxInterp:
             return "box open at the top"
         if m.n_vias or getattr(m, "n_frills", 0) or getattr(m, "n_ap", 0) or st.planes:
             return "vias or inner planes"
+        if st.dispersive:
+            return "permittivity changes with frequency"
         return None
 
     # ---------------------------------------------------------------- plan

@@ -89,7 +89,7 @@ def cavity_leakage(solver, x, freq):
     (Mesh.via_open_crossings): they are not between solid plates there."""
     if getattr(solver, "box", None) is not None:
         raise NotImplementedError("cavity_leakage: open-lateral fields only, not inside a shielding box")
-    m, st = solver.mesh, solver.stack
+    m, st = solver.mesh, solver.stack.at(freq)
     x = np.asarray(x).reshape(-1)
     nb, nv = m.n_basis, m.n_vias
     if not nv:
@@ -171,7 +171,7 @@ def leakage_case(solver, result, label, grid_dx=None, margin=2e-3, max_cells=400
                          span=f"{sg['top']}-{sg['bottom']}",
                          kind="signal" if (sg["top_tris"] is not None and sg["bottom_tris"] is not None)
                          or getattr(v, "antipad", None) else "ground"))
-    secs = st.via_sections(result.freqs[0])
+    secs = st.at(result.freqs[0]).via_sections(result.freqs[0])
     level_at = {}
     for n in list(m.layer_names) + list(getattr(m, "planes", [])) + ["gnd"]:
         level_at[n] = 0.0 if n == "gnd" else st.level_z(n)

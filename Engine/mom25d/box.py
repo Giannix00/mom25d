@@ -23,6 +23,8 @@ Box resonances are the modes for which g~(k_mn) has a pole, so they are in the s
 wave gets the same treatment, evanescent and quasi-static parts get their nearest images.
 """
 
+import dataclasses
+
 import numpy as np
 from scipy.ndimage import spline_filter
 from scipy.special import hankel2
@@ -281,7 +283,8 @@ def port_capacitance(solver, port, length=None):
     from .mesh import Layout
     from .solver import Solver
 
-    mesh, st, box = solver.mesh, solver.stack, solver.box
+    mesh, box = solver.mesh, solver.box
+    st = dataclasses.replace(solver.stack, sigma=None, layers=[dataclasses.replace(d, f_ref=None) for d in solver.stack.layers])
     cells = getattr(mesh, "cells", None)
     if cells is None:
         return 0.0

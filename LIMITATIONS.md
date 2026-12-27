@@ -116,12 +116,11 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 
 ## Losses and materials
 
-- No conductor roughness model; no frequency-dispersive eps / tan d.
+- Roughness (D78) is one factor for both faces of a foil and all levels; via walls are smooth. Dispersion is the wideband Debye model only (no tables).
 - With losses, alpha is fitted freely: de-embedding noise can bias |S21| by 0.2-0.5 % (longer feeds help).
 - Ground-plane loss model valid for k1 h << 1 (D13).
 
 ## Not modelled at all
 
-Board edges; enclosures other than a rectangular box; part bodies; soldermask conformity on thick copper (a cover layer only); copper
-roughness; coupled ports other than symmetric pairs; magnetic materials; nonlinear or active devices (only as S-parameter
+Board edges; enclosures other than a rectangular box; part bodies; soldermask conformity on thick copper (a cover layer only); coupled ports other than symmetric pairs; magnetic materials; nonlinear or active devices (only as S-parameter
 blocks); thermal effects.

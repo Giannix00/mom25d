@@ -291,7 +291,7 @@ class ViaWave:
         rr = np.maximum(d0, np.maximum(self.rad[:, None], self.rad[None, :]))
         self.secs = {}
         for s, (spans, rows) in self.pieces.items():
-            sec = SectionKernels(freq, self.st.section_stack(s), spans, self.rho_max, self.box)
+            sec = SectionKernels(freq, self.st.at(freq).section_stack(s), spans, self.rho_max, self.box)
             self.secs[s] = sec
             seg, fn, co = self.piece_data(s)
             r = rr[np.ix_(seg, seg)]

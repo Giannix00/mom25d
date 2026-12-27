@@ -51,9 +51,25 @@ GND = "gnd"
 
 @dataclass
 class Dielectric:
-    t: float  # thickness [m]
+    """t: thickness [m]. f_ref: frequency [Hz] at which eps_r and tand hold; they then follow the wideband Debye model
+    (Djordjevic-Sarkar: tand nearly constant from F_LOW to F_HIGH, eps_r falling with log f as causality asks). None: both
+    constant."""
+
+    t: float
     eps_r: float
     tand: float = 0.0
+    f_ref: float = None
+
+    F_LOW, F_HIGH = 1e4, 1e12  # [Hz] (class attributes)
+
+    def eps(self, f):
+        """Complex relative permittivity at f [Hz]."""
+        if not self.f_ref or not self.tand:
+            return self.eps_r * (1 - 1j * self.tand)
+        L = lambda q: np.log((self.F_HIGH + 1j * q) / (self.F_LOW + 1j * q))
+        L0 = L(self.f_ref)
+        a = -self.eps_r * self.tand / L0.imag
+        return self.eps_r + a * (L(f) - L0.real)
 
 
 @dataclass
@@ -70,6 +86,10 @@ class Stackup:
                section the loss of the plane below it; covers are lossless)
     planes   : {name: interface index 1..N-1} solid PEC planes inside the
                stack (inner ground / power planes); vias may end on them
+    roughness : of the foils (not of the via walls): Rz [m], taken as the
+               cannonball stack of 14 spheres of radius 0.06 Rz (Simonovich),
+               or (radius [m], area ratio) of the Huray spheres; causal form,
+               resistance and inductance. None: smooth
     """
 
     layers: list
@@ -79,6 +99,7 @@ class Stackup:
     t: float = 35e-6
     ground_loss: bool = True
     planes: dict = None
+    roughness: float = None
 
     def __post_init__(self):
         if not self.layers:
@@ -117,6 +138,18 @@ class Stackup:
     @property
     def lossless(self):
         return not self.sigma and not any(d.tand for d in self.layers)
+
+    @property
+    def dispersive(self):
+        return any(d.f_ref and d.tand for d in self.layers)
+
+    def at(self, freq):
+        """This stack with the permittivities of one frequency [Hz] (itself without dispersion)."""
+        if not self.dispersive:
+            return self
+        e = [d.eps(freq) for d in self.layers]
+        return Stackup([Dielectric(d.t, q.real, -q.imag / q.real) for d, q in zip(self.layers, e)], self.metals, self.top,
+                       self.sigma, self.t, self.ground_loss, self.planes, self.roughness)
 
     def level_z(self, name):
         if name == GND:
@@ -174,7 +207,7 @@ class Stackup:
         lo, hi = self.bounds[s], self.bounds[s + 1]
         metals = {n: k - lo for n, k in self.metals.items() if lo < k <= hi}
         return Stackup(self.layers[lo:hi], metals, "pec" if self.section_top_pec(s) else "air",
-                       self.sigma, self.t, self.ground_loss)
+                       self.sigma, self.t, self.ground_loss, roughness=self.roughness)
 
     def via_sections(self, freq):
         """[(z_bottom, z_top, k_tem or None)] per section for via currents:
@@ -192,14 +225,23 @@ class Stackup:
             out.append((float(self.z[lo]), float(self.z[hi]), k))
         return out
 
-    def surface_impedance(self, freq, t=None):
+    def rough_factor(self, freq):
+        """Complex factor of the surface impedance of a rough foil: 1 + 3/2 SR / (1 + (1 - j) delta / 2 a), the causal form of
+        Huray's spheres; on (1 + j) Rs its real part is the usual 1 + 3/2 SR / (1 + delta / a + delta^2 / 2 a^2)."""
+        if not self.roughness or not self.sigma:
+            return 1.0
+        a, sr = self.roughness if np.ndim(self.roughness) else (0.06 * self.roughness, 14 * 4 * np.pi / 36)
+        delta = 1 / np.sqrt(np.pi * freq * MU0 * self.sigma)
+        return 1 + 1.5 * sr / (1 + (1 - 1j) * delta / (2 * a))
+
+    def surface_impedance(self, freq, t=None, rough=True):
         """One-sided skin-effect impedance of a conductor slab of thickness t
-        (default self.t), -> 1/(sigma t) at DC."""
+        (default self.t), -> 1/(sigma t) at DC; with the foil's roughness."""
         if not self.sigma:
             return 0.0
         w = 2 * np.pi * freq
         kc = np.sqrt(1j * w * MU0 * self.sigma)
-        return kc / self.sigma / np.tanh(kc * (self.t if t is None else t))
+        return kc / self.sigma / np.tanh(kc * (self.t if t is None else t)) * (self.rough_factor(freq) if rough else 1.0)
 
 
 class _Pair:

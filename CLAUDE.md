@@ -132,6 +132,7 @@ Bare module names are in `Engine/mom25d/`.
 | `Engine/tests/test_gcpw.py` | GCPW ports: strip/via geometry, pour joins feed grounds, grouping, `port_grounds`, GCPW feeds vs openEMS (~50 s) |
 | `Engine/tests/test_freqinterp.py` | Z interpolation: Lagrange window/weights, interpolated vs exact notch sweep (< 1e-3, exact at anchors), error report (~1.5 min) |
 | `Engine/tests/test_edgefix.py` | edge correction and port voltage: node moves, Z0 against exact static values, thick bar (~40 s) |
+| `Engine/tests/test_materials.py` | causal dispersion and foil roughness: formulas, loss and speed of a line, every part of the solver at one frequency (~15 s) |
 | `Engine/tests/test_uneven.py` | uneven antipad field: radial transforms, two antipads vs the meshed openings of `aperture.py`, caged via through two planes vs Palace (~1 min) |
 | `Engine/tests/test_antipad.py` | antipad frills: ring Hankel transforms, via split / unknowns, capacitance vs rings & hole size, trend vs openEMS (0.4 / 0.7 / 1.2 mm) (~2.5 min) |
 | `Engine/tests/test_lumped.py` | lumped components: values / Touchstone, series & shunt R vs circuit, Woodbury == direct loading (2-port component), overrides, open gap, series C vs openEMS (~1 min) |
@@ -1159,6 +1160,12 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     The matched line then has |S11| < -46 dB up to 20 GHz (tri mesh -58), its Z0 from one length alone 49.9-50.1 ohm for all cells (raw 47-120). Taken off in `_extract`, so S, waves and net currents agree.
     `Models/boxed_filter`: S21 minus FDTD, posts, rms 1.0 -> 0.36 dB, filter 0.83 -> 0.76 dB. In phase it now differs more, because the FDTD ports still have a gap of their own (complex |dS21| 0.03 -> 0.07).
     Not covered: coupling between two neighbouring wall ports' gaps; copper over the whole width of the box (no line to calibrate with, C = 0).
+78. **Foil roughness and causal dielectric dispersion** (2026-12-27; `layered.Dielectric.eps`, `Stackup.at`, `Stackup.rough_factor`, `test_materials.py`). Both off by default: results do not change.
+    - `Dielectric(t, eps_r, tand, f_ref)`: wideband Debye (Djordjevic-Sarkar, 10 kHz - 1 THz) through eps_r and tand at `f_ref`; eps_r falls by 2/pi tand per e-fold of frequency (tand 0.02, 4 -> 18 GHz: 1.9 %, line delay 1 %).
+      Every frequency-dependent part takes `stack.at(freq)`, a stack with the constants of that frequency (a new part that reads `st.layers` or `via_sections` must do the same; `test_dispersion_reaches_every_part` caught one). `BoxInterp` fills every frequency then.
+    - `Stackup(roughness=)`: Rz [m] (cannonball, 14 spheres of 0.06 Rz) or (radius, area ratio): causal Huray factor on the surface impedance of traces, thick metal and ground planes, not of the via walls. Line loss against smooth: 1.141 / 1.527 at 4 / 18 GHz
+      for Rz 2 um, surface resistance ratio 1.154 / 1.542. Check the Rz definition of the foil's datasheet (matte side), and that a loss measurement is not already in tand.
+    - Wall-port calibration (decision 77) is lossless copper, permittivities as given.
 
 ## Validation baseline (keep these numbers when changing things)
 

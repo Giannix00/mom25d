@@ -99,6 +99,9 @@ lay.add_via(0, 0, drill=0.3*mm, pad=0.6*mm, top="top", bottom="inner")   # or bo
 res = Solver(lay.mesh(0.2*mm, edge_cell=0.05*mm), st).sweep(freqs)
 ```
 
+Losses at mm-wave: `Stackup(..., roughness=2e-6)` (foil Rz [m]; Huray's spheres, causal) and `Dielectric(t, eps_r, tand, f_ref=10e9)`
+(wideband Debye through the values at `f_ref`) are off unless given.
+
 - Every `add_*` takes `layer=`. The default `"top"` matches
   `Substrate`, which is the one-layer `Stackup.microstrip`. Ports can sit on
   any layer, including buried lines and stripline under a PEC cover.

@@ -1191,14 +1191,14 @@ class Solver:
         """(zs for the RWG bases, zs for via walls). Thick metal: each sheet
         of a thick layer is one face of the copper, a slab of half its
         thickness (DC: the two sheets in parallel give 1/(sigma t))."""
-        z = self.stack.surface_impedance(freq)
+        z, zv = self.stack.surface_impedance(freq), self.stack.surface_impedance(freq, rough=False)
         if not self.thick or not z:
-            return z, z
+            return z, zv
         m = self.mesh
         per = np.full(len(m.layer_names), z, complex)
         for li, t in self.thick.items():
             per[li] = self.stack.surface_impedance(freq, 0.5 * t)
-        return per[m.edge_layer], z
+        return per[m.edge_layer], zv
 
     def greens(self, freq):
         g = self._open_greens(freq)
@@ -1209,7 +1209,7 @@ class Solver:
         return BoxedGreens(g, self.box, self._box_reach)
 
     def _open_greens(self, freq, ground_loss=True):
-        st = self.stack
+        st = self.stack.at(freq)
         zg = st.surface_impedance(freq) if st.ground_loss and ground_loss else 0.0
         if self.single:
             d = st.layers[0]
@@ -1659,7 +1659,7 @@ class Solver:
                 if self.above[ps[0]]:  # voltage to the plane above = to the ground of the section upside down
                     sec = self.stack.section(lay)
                     if sec not in flipped:
-                        flipped[sec] = _FlippedSection(f, self.stack.flipped_section(sec), self.rho_max)
+                        flipped[sec] = _FlippedSection(f, self.stack.at(f).flipped_section(sec), self.rho_max)
                     gl = flipped[sec]
                 if bi is not None:
                     vp = bi.line_voltage(f, q, ps)

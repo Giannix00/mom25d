@@ -472,7 +472,7 @@ class ApertureModel:
             am = g["mesh"]
             na = am.n_basis
             cols = slice(g["off"] - n_main, g["off"] - n_main + na)
-            K = ApertureKernels(freq, sol.stack, g["lo"], g["hi"], g["levels"], sol.rho_max)
+            K = ApertureKernels(freq, sol.stack.at(freq), g["lo"], g["hi"], g["levels"], sol.rho_max)
             Zs = assemble(am, _SelfGreens(omega, K.self_pair), geom=g["geom"])
             Yg = -(EPS0 / MU0) * Zs
             if K.t_slot:
@@ -532,7 +532,7 @@ class ApertureModel:
             P = quad_points(Va, TRI7_BARY)  # (nta,7,2)
             W = TRI7_W[None, :] * Aa[:, None]
             R = P[:, None, :, :] - Va[:, :, None, :]  # (nta,3,7,2) r_k - a_i
-            sec_k = [k for zb_, zt_, k in st.via_sections(K.freq) if abs(zb_ - zlo) < 1e-12]
+            sec_k = [k for zb_, zt_, k in K.stack.via_sections(K.freq) if abs(zb_ - zlo) < 1e-12]
             k_tem = sec_k[0] if sec_k else None
             for idx, xy, wv, za, zb, sg in vert:
                 full = zhi is not None and abs(za - zlo) < 1e-12 and abs(zb - zhi) < 1e-12

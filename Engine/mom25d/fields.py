@@ -194,7 +194,7 @@ def plane_currents(solver, x, freq, grid, planes=None, kernel_radius=5e-3, per_f
     planes of the stack; "gnd" may be added). See the module notes."""
     if getattr(solver, "box", None) is not None:
         raise NotImplementedError("plane_currents: open-lateral fields only, not inside a shielding box")
-    m, st = solver.mesh, solver.stack
+    m, st = solver.mesh, solver.stack.at(freq)
     planes = list(st.planes) if planes is None else list(planes)
     fg, sl = _extended(grid, m)
     K, qp, qw = current_at_quad(m, x)
@@ -336,7 +336,7 @@ def efield(solver, x, freq, grid, z, greens=None):
     inside dielectric or air, not on a plane) on `grid`. See the module notes."""
     if getattr(solver, "box", None) is not None:
         raise NotImplementedError("efield: open-lateral fields only, not inside a shielding box")
-    m, st = solver.mesh, solver.stack
+    m, st = solver.mesh, solver.stack.at(freq)
     g = greens or solver.greens(freq)
     if not hasattr(g, "_sub") and not hasattr(g, "_tl"):  # single slab: tabulate the layered form
         from .layered import make_greens
