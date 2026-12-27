@@ -28,7 +28,7 @@ def test_tri_mesh_quality_and_ports(angle, aspect):
     go below: smallest angle atan(1/aspect)."""
     iso = 1 / np.tan(np.radians(angle))
     lay = notch_layout()
-    m = lay.mesh(0.5 * mm, 0.05 * mm, kind="tri", min_angle=angle, max_aspect=aspect or iso)
+    m = lay.mesh(0.5 * mm, 0.05 * mm, kind="tri", min_angle=angle, max_aspect=aspect or iso, edge_growth=0)
     amin, rmax = m.quality()
     if aspect is None:
         assert amin >= angle - 0.1
@@ -82,7 +82,8 @@ def test_tri_notch_filter_vs_openems():
     band = np.abs(ref21) < 15
     assert np.max(np.abs(s21[band] - ref21[band])) < 0.3
     p = np.polyfit(f[1:4] / GHz, s21[1:4], 2)
-    assert -p[1] / (2 * p[0]) == pytest.approx(3.671, rel=3e-3)
+    # wider copper has a higher eps_eff: 0.1 % lower than with edge_growth=0 (decision 68)
+    assert -p[1] / (2 * p[0]) == pytest.approx(3.671, rel=4e-3)
 
 
 def test_tri_oblique_line():
@@ -222,7 +223,7 @@ def test_tri_clearance_between_touching_pieces(edge):
     polys = [Polygon(np.array(p) * mm) for p in (left, right)]
     for p in polys:
         lay.add_polygon(p)
-    m = lay.mesh(0.3 * mm, edge and edge * mm, kind="tri")
+    m = lay.mesh(0.3 * mm, edge and edge * mm, kind="tri", edge_growth=0)
     assert m.area.sum() == pytest.approx(sum(p.area for p in polys), rel=5e-3)
 
 

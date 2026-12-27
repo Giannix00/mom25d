@@ -658,6 +658,8 @@ class _FlippedSection:
 class PortModel:
     """Delta-gap excitation plus current / voltage sampling for one port."""
 
+    GAUSS = 3  # points per cell across the line for its voltage
+
     def __init__(self, mesh, port, h):
         self.port = port
         margin = port.margin if port.margin is not None else max(1.5 * port.width, 4 * h)
@@ -675,27 +677,37 @@ class PortModel:
         self.excitation = np.zeros(mesh.n_unknowns)
         self.excitation[idx] = sgn * mesh.edge_len[idx]
         self.len = mesh.edge_len
-        # line voltage (scalar potential w.r.t. ground) is sampled at points
-        # across the strip, half a cell on either side of every cut; averaging
-        # both sides cancels the ripple from the alternating cell diagonals
+        # line voltage (scalar potential w.r.t. ground): its mean over the cells
+        # across the strip (Gauss points in each), which is what the solution
+        # keeps constant over the copper -- in the middle of a cell the potential
+        # is higher, by up to 6 % of Z0 on a line two cells wide (decision 69).
+        # Half a cell on either side of every cut; averaging both sides cancels
+        # the ripple from the alternating cell diagonals
         allcuts = mesh.cut_positions(port)
         k = np.searchsorted(allcuts, s)
         lo = s - allcuts[np.maximum(k - 1, 0)]
         hi = allcuts[np.minimum(k + 1, allcuts.size - 1)] - s
         d = 0.5 * np.minimum(np.where(lo > 0, lo, np.inf), np.where(hi > 0, hi, np.inf))
-        frac = np.array([-0.3, -0.1, 0.1, 0.3])
-        along = np.stack([s - d, s + d], 1)  # (Ns,2)
-        pts = port.point(along[:, :, None], frac * port.width)  # (Ns,2,nfrac,2)
-        self.vpts = pts.reshape(-1, 2)
-        self.nper = 2 * frac.size
+        on = self.cuts[0][0]
+        on = on[mesh.edge_layer[on] == mesh.layer_names.index(port.layer)]
+        t = np.sort(port.local(mesh.nodes[mesh.edge_nodes[on]])[1], axis=1)  # (cells across, 2)
+        x, w = np.polynomial.legendre.leggauss(self.GAUSS)
+        across = (t.mean(1)[:, None] + 0.5 * np.diff(t, axis=1) * x).ravel()
+        w = (np.diff(t, axis=1) * w).ravel()
+        # the point after one cut is the point before the next one: each once
+        along, first, self.at = np.unique(np.round(np.stack([s - d, s + d], 1) / (1e-7 * port.width)), return_index=True, return_inverse=True)
+        along = np.stack([s - d, s + d], 1).ravel()[first]
+        self.at = self.at.reshape(-1, 2)  # (Ns,2) into along
+        self.vpts = port.point(along[:, None], across).reshape(-1, 2)  # along x across
+        self.vw = w / w.sum()
 
     def currents(self, x):
         """Total current toward the circuit at each sample cut; x (Nb, Nexc)."""
         return np.array([(sg * self.len[i]) @ x[i] for i, sg in self.cuts])
 
     def voltages(self, phi):
-        """phi (Ns*nfrac, Nexc) potentials at vpts -> (Ns, Nexc) cut averages."""
-        return phi.reshape(self.s.size, self.nper, -1).mean(1)
+        """phi (points, Nexc) potentials at vpts -> (Ns, Nexc) cut averages."""
+        return np.einsum("k,ske->se", self.vw, phi.reshape(-1, self.vw.size, phi.shape[-1]))[self.at].mean(1)
 
 
 # relative weight of the voltage residual in the gamma fit (the voltage data

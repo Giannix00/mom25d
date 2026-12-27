@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .edgefix import EDGE_GROWTH, grow_edges
+
 _DIRS = {"+x": (1, 0), "-x": (-1, 0), "+y": (0, 1), "-y": (0, -1)}
 SOURCES = ("auto", "sheet", "delta")  # how a lumped component or gap port drives its bridge (Layout.add_lumped)
 FRILL_RINGS = 8  # radial potential basis functions per antipad (antipad.py)
@@ -332,6 +334,7 @@ class Layout:
     ground_rects: set = field(default_factory=set)  # indices of GCPW feed grounds
     ground_polys: set = field(default_factory=set)
     thick: dict = field(default_factory=dict)  # thick-metal layers: {layer: twin level}
+    thick_t: dict = field(default_factory=dict)  # their copper thickness [m], where given
     internal_ports: list = field(default_factory=list)  # gap / via ports: dict(kind, name, z_ref, ...)
     apertures: list = field(default_factory=list)  # (lower plane, upper plane, geometry [m], max_cell, edge_cell)
     box: tuple = None  # shielding box (x0, y0, x1, y1) [m], see add_box
@@ -339,18 +342,22 @@ class Layout:
     def _touch(self):
         self._unions = {}
 
-    def add_thickness(self, layer, twin):
+    def add_thickness(self, layer, twin, t=None):
         """Sonnet-style thick metal: all copper of `layer` is meshed twice,
         on `layer` and on `twin` -- the metal level of the Stackup at the
         copper's other face (one copper thickness above or below it, same
         stack section, no copper of its own) -- and the two sheets are
         joined along every copper edge by vertical side-wall currents
-        (Mesh.wall). Ports and lumped gaps on `layer` span both sheets."""
+        (Mesh.wall). Ports and lumped gaps on `layer` span both sheets.
+        t: copper thickness [m]. The side walls carry no charge and no current along the edge, which makes C 1-8 % too low;
+        with t the outline grows by edge_growth x t to make up for it (decision 68, Layout.mesh)."""
         if layer == twin:
             raise ValueError("thick metal: layer and twin are the same")
         if layer in self.thick.values() or twin in self.thick or twin in self.thick.values():
             raise ValueError(f"thick metal {layer!r} / {twin!r}: level already used")
         self.thick[layer] = twin
+        if t is not None:
+            self.thick_t[layer] = float(t)
         return self
 
     def add_rect(self, x0, y0, x1, y1, layer="top"):
@@ -682,7 +689,7 @@ class Layout:
         return xs, ys
 
     def mesh(self, max_cell, edge_cell=None, snap=None, kind="grid", min_angle=20.0, max_aspect=5.0, like=None,
-             size=None):
+             size=None, edge_growth=EDGE_GROWTH):
         """Mesh the layout.
 
         max_cell   : largest cell size [m]
@@ -704,7 +711,13 @@ class Layout:
                      its triangles are re-used with the nodes moved to follow
                      the copper (morph.py: smooth S against geometry changes in
                      tuning loops). Falls back to a fresh mesh when the layouts
-                     do not correspond; m.morphed tells which.
+                     do not correspond; m.morphed tells which. Keeps the
+                     edge_growth of that mesh.
+        edge_growth: edge correction (edgefix.py, decision 68): the edges of
+                     the meshed copper and plane openings are moved outwards
+                     by this fraction of their edge cells, which takes most of
+                     the 1-7 % error of the line impedance away. 0: copper
+                     meshed exactly as drawn.
         """
         if kind == "tri" and like is not None:
             from .morph import morph_mesh
@@ -714,10 +727,10 @@ class Layout:
                 m.morphed = True
                 return m
         if kind == "tri":
-            m = Mesh.from_layout_tri(self, max_cell, edge_cell, min_angle, max_aspect, size=size)
+            m = Mesh.from_layout_tri(self, max_cell, edge_cell, min_angle, max_aspect, size=size, edge_growth=edge_growth)
             m.morphed = False
         elif kind == "grid":
-            m = Mesh.from_layout(self, max_cell, edge_cell, snap)
+            m = Mesh.from_layout(self, max_cell, edge_cell, snap, edge_growth)
         else:
             raise ValueError("kind must be 'grid' or 'tri'")
         if self.apertures:
@@ -729,7 +742,7 @@ class Layout:
                     ec = 0.5 * edge_cell if edge_cell else None
                 if mc is None:
                     mc = min(max_cell, 2.5 * edge_cell) if edge_cell else max_cell
-                am = sub.mesh(mc, ec, None, kind, min_angle, max_aspect, size=sz[0] if sz else None)
+                am = sub.mesh(mc, ec, None, kind, min_angle, max_aspect, size=sz[0] if sz else None, edge_growth=edge_growth)
                 groups.append(dict(planes=(lo, hi), mesh=am))
             m.set_apertures(groups)
         return m
@@ -751,7 +764,7 @@ class Mesh:
     layers; `tri_layer` indexes `layer_names`."""
 
     def __init__(self, nodes, tris, layout=None, xg=None, yg=None, tri_layer=None,
-                 layer_names=("top",), port_cuts=None, box_snap=0.0):
+                 layer_names=("top",), port_cuts=None, box_snap=0.0, edge_growth=0.0):
         self.nodes = np.array(nodes, float)
         self.tris = np.asarray(tris, int)
         self.layout = layout
@@ -763,6 +776,9 @@ class Mesh:
         self.box = getattr(layout, "box", None)
         if self.box is not None:
             self._snap_to_box(box_snap)
+        self.edge_growth, drawn = edge_growth, self.nodes
+        self.nodes = grow_edges(drawn, self.tris, self.tri_layer, layout, max(box_snap, 1e-6 * np.ptp(drawn, 0).max()), edge_growth)
+        self.edge_shift = 1.001 * np.sqrt(((self.nodes - drawn) ** 2).sum(1).max())  # farthest node move
         self._thicken(dict(getattr(layout, "thick", {}) or {}))
         self._geometry()
         self._rwg()
@@ -771,7 +787,7 @@ class Mesh:
         self._vias(layout.all_vias() if layout is not None else [])
 
     @classmethod
-    def from_layout(cls, layout, max_cell, edge_cell=None, snap=None):
+    def from_layout(cls, layout, max_cell, edge_cell=None, snap=None, edge_growth=0.0):
         x0, y0, x1, y1 = layout.bbox()
         tol = 1e-9 * max(x1 - x0, y1 - y0)
         fx = [c for r in layout.rects for c in (r[0], r[2])]
@@ -823,10 +839,11 @@ class Mesh:
         X, Y = np.meshgrid(xg, yg, indexing="ij")
         nodes = np.stack([np.tile(X.ravel(), len(names))[used],
                           np.tile(Y.ravel(), len(names))[used]], 1)
-        return cls(nodes, inv.reshape(tris.shape), layout, xg, yg, np.concatenate(tl), names)
+        tris, tl = inv.reshape(tris.shape), np.concatenate(tl)
+        return cls(nodes, tris, layout, xg, yg, tl, names, edge_growth=edge_growth)
 
     @classmethod
-    def from_layout_tri(cls, layout, max_cell, edge_cell=None, min_angle=20.0, max_aspect=5.0, size=None):
+    def from_layout_tri(cls, layout, max_cell, edge_cell=None, min_angle=20.0, max_aspect=5.0, size=None, edge_growth=0.0):
         """Unstructured mesh (see trimesh.py): structured port feeds (any
         direction), anisotropic edge bands with aspect <= max_aspect,
         constrained Delaunay interior with all angles >= min_angle."""
@@ -838,7 +855,7 @@ class Mesh:
         s_edge = min(max_cell, max_aspect * e) if e else max_cell
         raw = dict(nodes=np.array(nodes, float), tris=np.array(tris, int), tri_layer=np.array(tl, int),
                    names=list(names), cuts=dict(cuts), snap=0.05 * min(e or max_cell, s_edge))
-        m = cls(nodes, tris, layout, None, None, tl, names, cuts, box_snap=2 * raw["snap"])
+        m = cls(nodes, tris, layout, None, None, tl, names, cuts, box_snap=2 * raw["snap"], edge_growth=edge_growth)
         m._raw = raw  # pre-thickening triangulation, for morph.morph_mesh (Layout.mesh(like=...))
         return m
 
@@ -1330,10 +1347,19 @@ class Mesh:
         """Port voltage spread as a uniform field over the open part R of the
         bridge (_open_gap), along a -> b: int_R f . u dS / L with
         L = area(R) / width. For a current that is uniform along the bridge
-        this is the current through it, as for the delta gap."""
+        this is the current through it, as for the delta gap. The bridge is
+        taken as wide as its mesh (edge_growth moves its long edges out)."""
         import shapely
 
         li = self.layer_names.index(port.layer)
+        s, t = port.local(np.asarray(R.exterior.coords))
+        s0, s1, w = s.min(), s.max(), port.width / 2
+        on = (self.tri_layer == li).nonzero()[0]
+        ps, pt = port.local(self.nodes[np.unique(self.tris[on])])
+        side = (ps > -1e-6 * w) & (ps < port.length + 1e-6 * w) & (np.abs(np.abs(pt) - w) < self.edge_shift)
+        w = max(w, np.abs(pt[side]).max(initial=0.0))
+        area = R.area
+        R = shapely.Polygon(port.point([s0, s1, s1, s0], [-w, -w, w, w]))
         lo, hi = np.array(R.bounds[:2]), np.array(R.bounds[2:])
         near = np.nonzero(((self.tri_layer == li) | (self.tri_layer == self.twin_layer[li]))
                           & np.all((self.verts.max(1) > lo) & (self.verts.min(1) < hi), axis=1))[0]
@@ -1341,14 +1367,14 @@ class Mesh:
         A = shapely.area(part)
         near, part, A = near[A > 0], part[A > 0], A[A > 0]
         sheets = 2 if self.twin_layer[li] >= 0 else 1  # thick metal: the current of both sheets
-        if abs(A.sum() / (sheets * R.area) - 1) > 0.02:
-            raise ValueError(f"lumped {port.name}: the mesh covers {A.sum() / (sheets * R.area):.0%} of its gap")
+        if not 0.98 < A.sum() / (sheets * area) < 1.02 * R.area / area:
+            raise ValueError(f"lumped {port.name}: the mesh covers {A.sum() / (sheets * area):.0%} of its gap")
         c = np.stack([shapely.get_x(shapely.centroid(part)), shapely.get_y(shapely.centroid(part))], 1)
         b = self.tri_basis[near]
         f = self.tri_sign[near] * self.edge_len[np.maximum(b, 0)] / (2 * self.area[near, None]) \
             * ((c[:, None] - self.verts[near]) @ port.u)
         out = np.zeros(self.n_unknowns)
-        np.add.at(out, b[b >= 0], (f * A[:, None] * port.width * sheets / A.sum())[b >= 0])
+        np.add.at(out, b[b >= 0], (f * A[:, None] / (s1 - s0))[b >= 0])
         return out
 
     def cut_positions(self, port):

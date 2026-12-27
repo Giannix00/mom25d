@@ -63,7 +63,7 @@ def test_memory_preflight(monkeypatch):
 
 def test_morph_keeps_topology_and_tracks_geometry():
     lay0, lay1 = notch(6 * mm), notch(6 * mm + 20e-6, dx=10e-6)
-    m0 = lay0.mesh(0.6 * mm, 0.08 * mm, kind="tri", min_angle=15)
+    m0 = lay0.mesh(0.6 * mm, 0.08 * mm, kind="tri", min_angle=15, edge_growth=0)
     m1 = lay1.mesh(0.6 * mm, 0.08 * mm, kind="tri", min_angle=15, like=m0)
     assert m1.morphed and np.array_equal(m1.tris, m0.tris) and m1.n_unknowns == m0.n_unknowns
     assert m1.area.sum() == pytest.approx(m0.area.sum() + W * 20e-6, rel=1e-9)   # exact copper area

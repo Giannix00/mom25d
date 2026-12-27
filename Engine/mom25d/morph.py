@@ -203,6 +203,6 @@ def morph_mesh(old, layout):
         if len(mid) and np.max(shapely.distance(copper.boundary, shapely.points(mid))) > 5 * tol_b:
             return None
     cuts1 = dict(cuts)
-    m = Mesh(N1, T.copy(), layout, None, None, tl, names, cuts1)
+    m = Mesh(N1, T.copy(), layout, None, None, tl, names, cuts1, edge_growth=old.edge_growth)
     m._raw = dict(raw, nodes=N1)
     return m

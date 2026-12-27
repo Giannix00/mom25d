@@ -158,7 +158,7 @@ def test_sheet_port_vector(kind):
     lay = _line_with_pad_ports(0.04 * mm)
     for q in lay.lumped:
         q.source = "sheet"
-    m = lay.mesh(0.25 * mm, 0.05 * mm, kind=kind)
+    m = lay.mesh(0.25 * mm, 0.05 * mm, kind=kind, edge_growth=0)  # the bridge as wide as drawn
     v = m.internal_port_vectors()
     ex = m.flow_direction()[:, 0]
     normal = np.abs(np.einsum("ij,ij->i", m.nodes[m.edge_nodes[:, 1]] - m.nodes[m.edge_nodes[:, 0]],

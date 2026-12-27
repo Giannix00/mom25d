@@ -13,7 +13,7 @@ another solver: a difference may be one of these, not an error. Things that fail
   plane at its top face; D33); the top is air (open) or a PEC cover.
 - **Copper is a zero-thickness sheet** unless `add_thickness` is used (two sheets + side walls, D30). With a sheet,
   the thickness enters only through the surface impedance; a thin-sheet edge offset (e.g. `EDGE_DELTA`) may be used
-  to give the sheet line the thick line's Z0 — that is a fit, not physics.
+  (worked out with `edge_growth=0`: not with both) to give the sheet line the thick line's Z0 — that is a fit, not physics.
 - **Planar layout**: copper lies on discrete metal levels; vertical current flows only in vias and thick-metal walls.
 - **Materials**: homogeneous, isotropic layers with a frequency-independent eps_r and tan d (no Djordjevic-Sarkar
   dispersion unless the user changes eps per frequency); copper conductivity sigma, smooth (no roughness model).
@@ -58,6 +58,8 @@ another solver: a difference may be one of these, not an error. Things that fail
 ## Numerics
 
 - **RWG basis on triangles**, Galerkin testing; singular integrals analytic, smooth parts by Dunavant rules (D1).
+- **Edge correction** (D68): the meshed copper is wider than drawn by 0.11 x edge cell at every edge, to make up for what the cells miss of
+  the edge current and charge. `mesh(edge_growth=0)` meshes it as drawn. View pages show the moved edges.
 - **Mesh**: edge band of `edge_cell` along every copper edge, interior refined to `min_angle` and bounded by
   `max_cell` (bounded since D37, 2026-10-15; earlier tri meshes had unbounded interiors).
 - **H-matrix** (when chosen): ACA far blocks to a 1e-4 tolerance, GMRES to 1e-6 (accepts small misses with a

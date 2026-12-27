@@ -75,7 +75,7 @@ def test_port_grounds_from_pour():
 
 def test_gcpw_ports_vs_openems():
     """GCPW feeds reproduce the pour-everywhere line (eeff 2.72-2.76, Z0
-    47.8-48.5 ohm, Models/gcpw_pour/analysis/vs_openems.py) and openEMS; plain
+    47.8-48.5 ohm without the edge correction, Models/gcpw_pour/analysis/vs_openems.py) and openEMS; plain
     microstrip feeds on the same windowed pour give eeff 2.86, Z0 50.6."""
     d = np.loadtxt(os.path.join(DATA, "gcpw_pour_openems.txt"))[[10, 42]]  # 3, 11 GHz
     f, s11r, s21r = d[:, 0], d[:, 1] + 1j * d[:, 2], d[:, 3] + 1j * d[:, 4]
@@ -83,7 +83,8 @@ def test_gcpw_ports_vs_openems():
                verbose=False).sweep(f)
     # default (full-wave) vias, unchanged on a 0.18 mm mesh; quasi-static vias 2.723 / 2.747, 47.8 / 48.2 ohm, S21 phase 0.4 deg farther from openEMS at 11 GHz
     np.testing.assert_allclose(r.eeff[:, 0], [2.719, 2.735], rtol=3e-3)
-    np.testing.assert_allclose(r.z0_line[:, 0].real, [47.7, 47.96], rtol=5e-3)
+    # exact static 2-D solution of the section (images, 360 cells): 46.93 ohm, eeff 2.710; 47.7 / 47.96 with edge_growth=0
+    np.testing.assert_allclose(r.z0_line[:, 0].real, [46.99, 47.24], rtol=5e-3)
     S = r.renormalize(50)
     assert np.all(np.abs(np.angle(S[:, 1, 0] / s21r, deg=True)) < 2.5)
     np.testing.assert_allclose(np.abs(S[:, 0, 0]), np.abs(s11r), atol=0.015)

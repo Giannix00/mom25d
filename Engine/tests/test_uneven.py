@@ -82,7 +82,7 @@ def test_against_meshed_openings(monkeypatch):
     holes = Layout()
     for o in O:
         holes.add_polygon(Point(*o).buffer(b, quad_segs=24).difference(Point(*o).buffer(a, quad_segs=12)), layer="aperture")
-    am = holes.mesh(0.07 * mm, 0.035 * mm, kind="tri")
+    am = holes.mesh(0.07 * mm, 0.035 * mm, kind="tri", edge_growth=0)  # the fields of `shapes` are put on it as drawn
     m2 = lay.mesh(0.25 * mm, kind="tri")
     m2.set_apertures([dict(planes=("P1", "P1"), mesh=am)])
     s2 = Solver(m2, st, verbose=False, z0=50.0)  # kept: its aperture model does not keep it (decision 63)
@@ -144,8 +144,8 @@ def test_caged_via_vs_palace(monkeypatch):
     f, ph = [20e9, 30e9], np.array([-174.36, 98.69])
     S = caged(2, f)
     s11, d = 0.5 * np.abs(S[:, 0, 0] + S[:, 1, 1]), np.angle(S[:, 1, 0] * np.exp(-1j * np.radians(ph)), deg=True)
-    assert np.all(np.abs(s11 - 10 ** (np.array([-11.93, -11.17]) / 20)) < [0.008, 0.02])  # cosine shapes only (decision 58): 0.020, 0.036
-    assert np.all(np.abs(d) < 1.5)
+    assert np.all(np.abs(s11 - 10 ** (np.array([-11.93, -11.17]) / 20)) < [0.006, 0.007])  # cosine shapes only (decision 58): 0.020, 0.036
+    assert np.all(np.abs(d) < 1.0)
     assert np.linalg.svd(S, compute_uv=False).max() < 1.003
     monkeypatch.setattr(M, "FRILL_UNEVEN", None)
     S = caged(2, f)

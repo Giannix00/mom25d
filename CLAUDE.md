@@ -91,6 +91,7 @@ Bare module names are in `Engine/mom25d/`.
 | `layered.py` | `Stackup`/`Dielectric`, `LayeredGreens`: TL-form kernels for every pair of metal levels; `SectionedGreens` / `make_greens` for stacks with inner planes |
 | `integrals.py` | Dunavant 7/3-pt rules; closed-form ∫1/R and ∫(r'-r)/R incl. out-of-plane observers d (Wilton 1984) |
 | `mesh.py` | `Layout` (rectangles, shapely polygons, `Port`s, `Via`s, `Pour`s), tensor-grid triangulation, RWG edges, port cuts, via attachment, `Mesh.quality()` |
+| `edgefix.py` | edge correction (decision 68): `grow_edges` moves the copper-edge nodes outwards by `EDGE_GROWTH` x edge cell |
 | `trimesh.py` | unstructured mesh (`kind="tri"`): structured port feeds + constrained Delaunay (Triangle) with `min_angle` |
 | `freqinterp.py` | `FreqInterp`: Z filled at anchor frequencies, W = jw Z e^{+jk_e R} Lagrange-interpolated in between (`sweep(..., interp=)`) |
 | `antipad.py` | `FrillModel`: via-through-plane antipads, ring-expanded aperture field, C / C_ff blocks |
@@ -129,6 +130,7 @@ Bare module names are in `Engine/mom25d/`.
 | `Engine/tests/test_trimesh.py` | tri mesh: angle bound, port cuts, exact area, through line, notch vs openEMS, 45-degree line length, shunt via vs openEMS (~45 s) |
 | `Engine/tests/test_gcpw.py` | GCPW ports: strip/via geometry, pour joins feed grounds, grouping, `port_grounds`, GCPW feeds vs openEMS (~50 s) |
 | `Engine/tests/test_freqinterp.py` | Z interpolation: Lagrange window/weights, interpolated vs exact notch sweep (< 1e-3, exact at anchors), error report (~1.5 min) |
+| `Engine/tests/test_edgefix.py` | edge correction and port voltage: node moves, Z0 against exact static values, thick bar (~40 s) |
 | `Engine/tests/test_uneven.py` | uneven antipad field: radial transforms, two antipads vs the meshed openings of `aperture.py`, caged via through two planes vs Palace (~1 min) |
 | `Engine/tests/test_antipad.py` | antipad frills: ring Hankel transforms, via split / unknowns, capacitance vs rings & hole size, trend vs openEMS (0.4 / 0.7 / 1.2 mm) (~2.5 min) |
 | `Engine/tests/test_lumped.py` | lumped components: values / Touchstone, series & shunt R vs circuit, Woodbury == direct loading (2-port component), overrides, open gap, series C vs openEMS (~1 min) |
@@ -1103,6 +1105,26 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       Phase of the via alone (3 mm of line on each side taken off with the solver's own phase constant; Palace: transition less half of a straight top and a straight inner line of the same length) minus Palace at 3.5 / 9.5 / 11.5 / 15 GHz:
       before -0.10 / -0.62 / -0.68 / -0.97 deg, now +0.06 / -0.02 / +0.09 / +0.16 deg on triangles (grid -1.85 -> -0.45 deg at 15 GHz). With a finer mesh Palace moves by 0.5 deg at 15 GHz (0.7 mm: before -1.4, now -0.3 deg on triangles).
       Other openings, 15 GHz, triangles: 1.2 mm -1.13 -> +0.09 deg, 0.4 mm +0.44 -> +0.83 deg. Test `test_phase_of_one_via_vs_palace`. **Take the lines off before comparing phases below 2 deg.**
+68. **Edge correction** (2026-12-27; `edgefix.py`, `Layout.mesh(edge_growth=0.11)`, `add_thickness(t=)`; tests `test_edgefix.py`). The nodes on copper edges and on edges of plane openings move outwards by 0.11 x the height of their edge
+    cell (half of it for copper one cell wide), after meshing: same triangles, same N, same run time. `edge_growth=0`: as drawn, as before.
+    - Why: charge and current go as 1 / sqrt(distance) at an edge. Cells with constant charge miss part of it: C too low and L too high by nearly the same factor, so eps_eff is right and Z0 too high, by 1 % (0.05 mm edge cells on a 0.6 mm
+      line) to 4 % (0.05 mm on a 0.1 mm line). First order in the edge cell; to first order the same as copper too narrow by a fixed fraction of the cell. In 2-D with constant cells 0.117-0.14, whatever the cross-section.
+    - Z0 at 2 GHz minus the exact static value (images), triangles, before -> with the port voltage of decision 69 -> and the edge correction: 0.6 mm line on 0.254 mm eps_r 3.66 +1.1 -> +1.0 -> 0.0 %; 0.3 on 0.1 mm +2.1 -> +2.0 -> -0.4 %;
+      0.25 on 0.254 mm eps_r 9.8 +1.5 -> +1.5 -> -0.1 %; 0.1 on 0.254 mm, one cell across, +7.1 -> +4.1 -> +0.4 %, four cells +2.7 -> +1.7 -> -0.1 %; coupled pair, 0.15 mm gap, differential +2.0 -> +2.1 -> 0.0 %, common +0.8 -> +0.9 -> 0.0 %;
+      0.08 mm gap, differential +2.8 -> +2.6 -> +0.2 %; GCPW of `test_gcpw.py` 47.7 -> 47.7 -> 47.0 ohm (exact 46.93). No edge cells: 0.15 mm cells +4.3 -> +2.9 -> -0.4 %, 0.3 mm +9.8 -> +5.4 -> -1.5 %.
+    - Caged via of decision 67, |dS11| to Palace, cells 0.25 mm, 10 / 20 / 30 GHz: 1 plane 0.007 0.009 0.006 -> 0.005 0.004 0.005; 5: 0.012 0.017 0.014 -> 0.005 0.004 0.002; 10: 0.021 0.023 0.011 -> 0.007 0.004 0.001. S21 phase within 0.31 deg.
+      So what decision 67 left at 10-20 GHz was the 53.9 ohm of the lines (exact 52.7), not the via; its advice to use 0.12 mm cells is no longer needed.
+    - **Side effect: eps_eff rises by 0.1-0.35 %** (up to 0.4 % on a two-cell line), because a wider microstrip has a higher eps_eff; it was right to about 0.1 % before. Resonances move down by about 0.1 % (0.2 % with 0.1 mm edge cells). Notch filter
+      in a box, 0.25 / 0.04 mm cells: 3.676 -> 3.673 GHz, 0.5 / 0.05 mm 3.673 -> 3.670 GHz, Sonnet extrapolated to zero cell 3.678; |S11| at 2.5 GHz 0.689 -> 0.694 (Sonnet 0.694). Factors that null Z0 lie between 0.10 and 0.13; 0.11 is the compromise.
+    - Openings (`add_aperture`): slotted GCPW of `test_aperture.py`, copper as drawn: 73.6 / 74.1 / 74.4 ohm with opening edge cells of 0.04 / 0.02 / 0.01 mm; with the correction of the opening 74.8 / 74.7. Both corrected 72.7 (2-D FD 71.6 with
+      a via wall instead of rows, about +1 ohm).
+    - Thick metal: the side walls carry no charge, which is worth 0.10-0.12 x t per edge (exact bars against two sheets, w 0.15-0.4, h 0.1-0.25, t 0.018-0.07 mm, single and pairs; C 0.3-8 % low). `add_thickness(t=)` adds that; the layout does
+      not know t by itself. 0.36 x 0.035 mm bar, exact 80.64 ohm: 83.22 -> 81.77 without t, 80.95 with it.
+    - Not moved: feeds along their direction, copper on a box wall; at most a quarter of the gap to other copper. Tests that need the drawn area or put given fields on a mesh use `edge_growth=0`.
+    - Transition of `test_planes.py`, stitched, 11.5 GHz: |S21| 0.970 -> 0.960 on the coarse grid (openEMS 0.979), 0.978 with 0.2 / 0.02 mm cells: errors that cancelled before.
+69. **Port voltage: the mean over the cells across the line** (2026-12-27; `PortModel`, test `test_port_voltage_is_the_mean_over_the_cells`). It was sampled at 0.1 and 0.3 of the width from the middle. The solution keeps the mean
+    potential of every triangle constant over the copper, not the potential itself, which is higher in the middle of a cell: Z0 too high by 3 % for one or two cells across (uniform strip: 1.587 against 1.5 in the logarithm), 1 % for four,
+    0.1 % for wide lines. Now 3 Gauss points in every cell. Points between two cuts serve both: 684 instead of 592 points for the notch filter, same time per frequency. S renormalised to 50 ohm shifts with Z0; propagation constants do not change.
 
 ## Validation baseline (keep these numbers when changing things)
 
@@ -1112,7 +1134,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
   MoM Z0 ≈ 50.4 Ω at 1 GHz (mesh 0.5 mm, edge 0.08 mm).
 - Open-end ΔL 0.22 mm vs Hammerstad-Bekkadal 0.21 mm.
 - 50→25 Ω step: S11 within 0.1 % of quasi-static; unitarity/reciprocity < 4e-3 to 8 GHz.
-- Notch filter vs openEMS: 3.667 vs 3.671 GHz, |S21| within 0.2 dB (1–7 GHz).
+- Notch filter vs openEMS: 3.658 vs 3.671 GHz (tri 0.5 / 0.05 mm; 3.662 with edge_growth=0; decision 68), |S21| within 0.2 dB (1–7 GHz).
   (A naive "stub from line edge + ΔL" estimate is ~2 % off — that's the
   T-junction, not a solver bug.)
 - Timing (original box): ~1.5 s/freq at N=757, ~17 s/freq at N=3173.
@@ -1120,7 +1142,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
   0.0746 vs 0.0777 @10.25 GHz, 0.0247 vs 0.0293 @3.75 GHz; S11 phase offset
   1.5-3.5 deg growing with f (~70 um ref-plane snapping in openEMS).
 - GCPW pour (gap 0.2, 1.2 mm wide, 1 mm fence) vs openEMS: S21 phase within
-  0.5-3 deg over 10 mm, 1-15 GHz; MoM Z0 47.8 ohm, eeff 2.74.
+  0.5-3 deg over 10 mm, 1-15 GHz; MoM Z0 47.1 ohm, eeff 2.73 (exact static 46.9, 2.71).
 - Multilayer: air stack vs images < 1e-6; stripline (W 0.4, b 0.508, er 3.66)
   eeff 3.663, Z0 40.5 vs Cohn 40.76; top (W 1.112) -> via -> inner (W 0.45),
   2 x 0.254 mm: S21 phase within 0.4-0.9 deg of openEMS 1-15 GHz, |S11|

@@ -317,13 +317,16 @@ res = sol.sweep(freqs, values={"C1": "C 2.2p"})                           # try 
 ```python
 st = Stackup([Dielectric(0.508*mm, 3.55), Dielectric(35e-6, 1.0)],   # air layer = copper thickness
              {"top": 1, "top_t": 2}, sigma=5.8e7, t=35e-6)
-lay.add_thickness("top", "top_t")   # copper of "top" meshed on both faces
+lay.add_thickness("top", "top_t", t=35e-6)   # copper of "top" meshed on both faces
 ```
 
 The copper of the layer is meshed twice (on the layer and on the twin
 level at its other face) and the two sheets are joined by vertical side-wall
 currents along every copper edge. Ports and lumped gaps span both sheets;
-each sheet carries the loss of one face. Two sheets give ~90 % of the
+each sheet carries the loss of one face. The walls carry no charge; with `t=`
+the edge correction makes up for it (0.36 x 0.035 mm bar in air, exact
+80.6 ohm: 83.2 ohm uncorrected, 81.8 without `t`, 80.9 with it). Without the
+correction two sheets give ~90 % of the
 thickness effect of a 2D field solution (35 um on a 50-ohm microstrip:
 Z0 -1.0 vs -1.1 ohm). N roughly doubles. Vias are full-wave as with thin
 copper.
@@ -613,6 +616,13 @@ edge_cell, kind=...)`:
   - The interior is refined to angles >= `min_angle` (15-30 deg) and
     coarsens to `max_cell`. `max_aspect = 1/tan(min_angle)` gives an
     isotropic mesh.
+  - **Edge correction** (both kinds, `edge_growth=0.11`): the edges of the
+    meshed copper and plane openings are moved outwards by 0.11 x their edge
+    cell. Cells cannot follow the current and charge that pile up at an edge,
+    which makes Z0 1-2 % too high with typical cells and 4 % on a line one or
+    two cells wide; with it Z0 is within 0.5 % of exact static values. `edge_growth=0` meshes the copper as
+    drawn. Do not combine
+    it with hand-made edge offsets.
   - Copper is snapped to 0.05·`edge_cell` to remove CAD slivers; a check
     refuses hanging nodes, overlapping triangles, filled clearances and
     missing copper. `mesh.quality()`

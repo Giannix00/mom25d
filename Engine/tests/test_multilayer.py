@@ -139,7 +139,7 @@ def test_solder_mask_vs_openems():
     dm = np.angle(S["mask"][:, 1, 0] / S["bare"][:, 1, 0])
     do = np.angle(ref["mask"] / ref["bare"])
     np.testing.assert_allclose(dm, do, rtol=0.1)
-    assert np.all(np.abs(S["mask"][:, 0, 0]) < 0.02)
+    assert np.all(np.abs(S["mask"][:, 0, 0]) < 0.02)  # 49.1 ohm under the mask, 49.9 bare (exact static value 49.77)
 
 
 def test_line_below_its_reference_plane():
