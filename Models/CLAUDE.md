@@ -144,8 +144,8 @@ Biot-Savart field of K (image), and J_gnd = z x H:
   under the other outer layer; its ports need `z0_from="reciprocity"` and
   the solver `v_weight=0` (CLAUDE.md decision 28). Check with a straight
   line on both sides (eps_eff, |S21|) before trusting the board.
-- **Frequency interpolation does not run with the H-matrix solver** (auto
-  above 7000 unknowns): every point is a full fill + GMRES. It also stays
+- **Frequency interpolation does not run with the H-matrix and FFT solvers** (auto
+  above 3000 unknowns): every point is a full fill + GMRES. It also stays
   off unless the sweep has >= 2x as many points as anchors (anchor step
   ~0.35 c / (k_ratio D): ~1.4 GHz for a 45 mm layout -> 19 anchors for 26
   points = off; ~2.5 GHz at 25 mm -> 10 anchors = on).

@@ -471,7 +471,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 
 24. **Compressed solver** (`hmatrix.py`, `Solver(method=)`; auto above
    `Solver.HMATRIX_N` = 7000 unknowns or when 3 dense Z do not fit in 60 %
-   of free memory; since decision 50 only where the FFT solver does not suit):
+   of free memory; since decisions 50 and 74 only where the FFT solver does not suit):
    - Partition must be symmetric: split the cluster with the larger
      (diam, id) -- with ties broken by order, (a,b) and (b,a) split
      differently on regular grid meshes and far blocks applied with their
@@ -1138,6 +1138,13 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     noise of 4e-16 in the old values gives too. Import `j0`, `j1`, `jv` from `.bessel`, not from scipy, for arrays along a path. Without numba, for small arrays, Re x < 0, |Im x| > 1.5 or order > 12 it calls scipy.
     - Threads must stay below the point where waking them costs more than the work: with 8 threads 3 000 values took 0.7-6 us each.
     - BLAS: with 16 threads the LU of N 1300 takes 1.2 s after a pause instead of 0.04 s, with 8 0.55 s, with 2 0.08 s. Keep `OPENBLAS_NUM_THREADS` at 4 (the default here) below N ~ 4000.
+73. **Port voltage in one compiled pass** (2026-12-27; `_fast.line_volts`, `Solver.line_voltage`, test `test_line_voltage_compiled`). For every sample point the triangles' kernel integrals were put into a (triangles x points) matrix with numpy;
+    after the faster fills of decisions 43-62 that was 60 % of the time per frequency of the FFT solver. Same rules (closed form / 3-point / centroid), same result to 5e-15, 15-20 times faster. N 22 846, 40 mm line with stubs:
+    17.0 -> 7.2 s per frequency. Box models keep the numpy path (decision 64 made theirs quick already).
+74. **`"auto"` takes the FFT from 3000 unknowns** (2026-12-27; `Solver.FFT_N`, `FFT_NEAR`), before 7000, if at most 6 % of the triangle pairs are near; not with plane openings. s per frequency, dense / FFT: N 2731 1.5 / 0.8, 3298 2.3 / 0.9, 4474 4.4 / 1.1,
+    6593 10.0 / 1.9; 12 ports, N 6132 9.7 / 3.2; stitched GCPW, N 4320 5.1 / 2.5 (near share 5 %); caged via, N 6059 10.4 / 4.6. |dS| <= 5e-5 from 1 GHz. Fine sweeps, where the dense solver interpolates Z, cost it still the LU: break-even about N 3000.
+    - At 0.1 GHz |dS| 5e-5 to 7e-3 (4 mm caged via). Not from GMRES tolerance, grid order or near range; finer quadrature moves the dense result by 1e-3 too. |S11| is 0.08 there: 5-12 mm feeds are too short for that frequency.
+    - Tried: LU in single precision with refinement. 25 % off a dense solve at N 4474, fails below about 0.3 GHz. Dropped. The dense LU now works on Z^T, which saves a copy of Z.
 
 ## Validation baseline (keep these numbers when changing things)
 

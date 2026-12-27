@@ -95,8 +95,8 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 - Dense solve memory ~48 N² bytes (three complex N x N matrices): ~22 k unknowns in 30 GB.
 - H-matrix: memory, not speed, is the gain near N ~ 1e4; measured N = 30 554 (16 ports): 19 GB peak, ~49 min per
   frequency, the per-port GMRES solves dominate (before the new preconditioner of D43, which needs ~10 iterations at low frequency).
-- FFT solver (`method="pfft"`, D43; `"auto"` takes it above 7000 unknowns, D50): needs numba; no shielding box. |dS| up to 3e-3 at 0.1 GHz (H-matrix
-  5e-3), <= 1e-4 from 1 GHz. Tested to
+- FFT solver (`method="pfft"`, D43; `"auto"` takes it above 3000 unknowns, D74): needs numba; no shielding box. |dS| up to 3e-3 at 0.1 GHz (H-matrix
+  5e-3; the dense solve itself moves by 1e-3 there with finer quadrature: feeds of a few mm are too short for 0.1 GHz), <= 1e-4 from 1 GHz. Tested to
   N 58 000; plane apertures: N 14 373, 6 662 of them in the opening, |dS| <= 2.4e-4 but hardly faster than the H-matrix (184-537 s per
   frequency: the opening's own block is stored in full).
 - FFT solver: memory follows the near pairs of triangles, measured 2.0-4.7 GB for 1.3-3.6 million (N 8 000 - 23 000, uneven meshes, D51).

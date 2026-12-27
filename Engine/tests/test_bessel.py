@@ -38,3 +38,23 @@ def test_integral_of_j0():
     x = np.array([0.0, 1e-5, 0.7, 3.0, 7.999999, 8.0, 8.000001, 25.7653728, 60.0])
     ref = [integrate.quad(special.j0, 0, v, epsabs=1e-13, limit=400)[0] for v in x]
     assert np.abs(bessel.int_j0(x) - ref).max() < 1e-12
+
+
+@pytest.mark.skipif(not bessel.ENABLED, reason="numba")
+def test_line_voltage_compiled(monkeypatch):
+    """Port voltage from given charges: compiled pass against the numpy path, two metal levels."""
+    from mom25d import Dielectric, Layout, Solver, Stackup, _fast, mm
+
+    lay = Layout()
+    lay.add_rect(-2 * mm, -0.3 * mm, 2 * mm, 0.3 * mm, layer="A")
+    lay.add_rect(-1 * mm, -1 * mm, 1 * mm, 1 * mm, layer="B")
+    lay.add_port("1", (-2 * mm, 0), "-x", 0.6 * mm, 8 * mm, layer="A")
+    st = Stackup([Dielectric(0.2 * mm, 3.5, 0.003), Dielectric(0.3 * mm, 4.0, 0.01)], {"B": 1, "A": 2}, "air")
+    s = Solver(lay.mesh(0.3 * mm, 0.05 * mm), st, verbose=False)
+    r = np.random.default_rng(2)
+    q = r.standard_normal((len(s.mesh.tris), 2)) + 1j * r.standard_normal((len(s.mesh.tris), 2))
+    g = s.greens(10e9)
+    v = s.line_voltage(g, q, s.pm[0].vpts, "A")
+    monkeypatch.setattr(_fast, "ENABLED", False)
+    ref = s.line_voltage(g, q, s.pm[0].vpts, "A")
+    assert np.abs(v - ref).max() < 1e-12 * np.abs(ref).max()

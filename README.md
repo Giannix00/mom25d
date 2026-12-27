@@ -704,10 +704,10 @@ afterwards). `MOM25D_NUMBA=0` forces the numpy path; `MOM25D_THREADS` sets
 the thread count (default 8; all 22 threads of this box were 2× slower).
 
 **Large models: compressed solver** (`hmatrix.py`,
-`Solver(..., method="hmatrix")`). Above 7000 unknowns, or when a dense Z
-would not fit in memory, `"auto"`, the default, takes the FFT solver
+`Solver(..., method="hmatrix")`). Above 3000 unknowns `"auto"`, the default, takes the FFT solver
 (`pfft.py`, `method="pfft"`: far couplings on a regular grid; faster and
-usually smaller), and this one without numba:
+usually smaller; on very uneven meshes only above 7000, or when a dense Z
+would not fit in memory), and this one without numba above 7000:
 
 - The RWG unknowns form a cluster tree. Well-separated cluster pairs
   (max diameter ≤ distance, and ≥ 5 cell sizes apart) are stored as

@@ -8,6 +8,9 @@
 - **Results change: port voltage of narrow lines** (decision 69): Z0 came out 3 % too high for a line one or two cells wide, 1 % for four cells, 0.1 % for wide lines, because the voltage was read near the middle of the cells.
 - **Models with several vias through antipads: up to 10 times faster** (decision 70), same result. Two signal vias through two planes, N 2323: 88 -> 7 s per frequency.
 - **Faster fill with several layers or antipads** (decision 72): compiled, threaded Bessel functions, same result. Caged via through three planes, N 1209: 4.2 -> 2.5 s per frequency. Needs numba, as the other compiled parts.
+- **Large models twice as fast** (decision 73): the port voltage, 60 % of the time per frequency of the FFT solver, is computed 15-20 times faster, same result. N 22 846: 17.0 -> 7.2 s per frequency.
+- **Medium models 2-5 times faster: `method="auto"` takes the FFT solver from 3000 unknowns**, before 7000 (decision 74), unless the mesh is very uneven or has plane openings. N 4474: 4.4 -> 1.1 s per frequency; S changes by up to 5e-5 from 1 GHz.
+  `FreqInterp` and `memory_estimate()` work with the dense solver only: `Solver(method="dense")` as before.
 - **New warning "feeds side by side"** for parallel feeds closer than 8 line heights that are not given as `pairs=`: their coupling is not taken off, so crosstalk comes out 3-10 dB too high.
 - **`add_thickness(..., t=)`** (decision 68): with the copper thickness given, the correction also covers the side walls (C was 1-8 % too low).
 - **Results change: vias through antipads** (decision 67), every via with `antipad=` and the default `vias="auto"`. The barrel now has 8 filaments, so its current may vary round the via; the current enters the pad

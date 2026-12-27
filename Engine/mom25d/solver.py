@@ -21,7 +21,8 @@ def _dense_solve(Z, B):
                               "use method='hmatrix' or a smaller model")
         print(f"dense solve: N {n}, numpy ILP64 LAPACK (one extra N x N copy, {16 * n * n / 1e9:.1f} GB)", flush=True)
         return np.linalg.solve(Z, B)
-    return sla.lu_solve(sla.lu_factor(Z, overwrite_a=True, check_finite=False), B)
+    # the LU of Z^T: Z is stored by rows, so its transpose needs no reordered copy
+    return sla.lu_solve(sla.lu_factor(Z.T, overwrite_a=True, check_finite=False), B, trans=1, check_finite=False)
 
 
 def _numpy_ilp64():
@@ -927,9 +928,10 @@ class Solver:
                     per-port reference impedances.
         method    : "dense" (Z + LU), "hmatrix" (compressed Z + GMRES,
                     hmatrix.py), "pfft" (far couplings by FFT, pfft.py)
-                    or "auto": dense up to HMATRIX_N unknowns while a dense
-                    Z fits in memory, else pfft; hmatrix without numba or
-                    when too many couplings are near (AUTO_NEAR).
+                    or "auto": dense up to FFT_N unknowns, pfft above.
+                    With many near couplings (FFT_NEAR) dense up to
+                    HMATRIX_N while Z fits in memory; hmatrix without numba
+                    or when too many couplings are near (AUTO_NEAR).
         v_weight  : weight of the line voltage in the wave fit (fit_waves;
                     default VOLTAGE_WEIGHT = 1). 0 fits the feed currents
                     only: use it when some port's line voltage is not valid
@@ -1125,6 +1127,11 @@ class Solver:
         from .freqinterp import _available_memory
 
         n = mesh.n_unknowns
+        if cls.FFT_N < n <= cls.HMATRIX_N and _fast.ENABLED and not getattr(mesh, "n_ap", 0):
+            from .pfft import near_share
+
+            if near_share(mesh) <= cls.FFT_NEAR:
+                return "pfft"
         if n <= cls.HMATRIX_N and 3 * 16 * n * n <= 0.6 * _available_memory():
             return "dense"
         if not _fast.ENABLED:
@@ -1344,7 +1351,9 @@ class Solver:
         return np.stack(cols, 1)
 
     OPEN = 1e12  # ohm: an unloaded lumped gap
-    HMATRIX_N = 7000  # "auto": FFT or H-matrix solver above this many unknowns
+    FFT_N = 3000  # "auto": FFT solver above this many unknowns if few couplings are near (FFT_NEAR of the triangle pairs) ...
+    FFT_NEAR = 0.06
+    HMATRIX_N = 7000  # ... FFT or H-matrix solver above this many in any case
     AUTO_NEAR = 0.15  # "auto": H-matrix instead of FFT when more than this share of the triangle pairs is near for the FFT
 
     def lumped_impedance(self, freq):
@@ -1431,6 +1440,11 @@ class Solver:
             V = m.verts[on]
             # like the matrix fill: closed-form 1/R near a triangle, 3-point rule farther away, centroid far away
             size = np.sqrt(np.sum((V - np.roll(V, 1, axis=1)) ** 2, axis=-1)).max(1)
+            if _fast.ENABLED and self.box is None:  # one pass, no (triangles x points) matrix
+                out = out + _fast.line_volts(np.ascontiguousarray(pts, float), V, m.centroid[on], m.area[on], size, np.ascontiguousarray(q[on], complex),
+                                             np.ascontiguousarray(pr._splw.x, float), np.ascontiguousarray(pr._splw.c, complex), complex(pr.cW), float(pr.dz),
+                                             self.LV_NEAR, self.LV_FAR, TRI7_BARY, TRI7_W, TRI3_BARY, TRI3_W) / EPS0
+                continue
             dist = np.linalg.norm(pts[None] - m.centroid[on][:, None], axis=-1)  # (Nt,M)
             rel = np.sqrt(dist**2 + pr.dz**2) / size[:, None]
             K0W = np.empty(rel.shape, complex)

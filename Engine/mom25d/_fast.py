@@ -112,6 +112,12 @@ if ENABLED:
             v = v + c[3 - k, i, 1] * z
         return a, v
 
+    @nb.njit(cache=True, inline="always")
+    def _spline1(x, c, r):
+        i = _interval(x, r)
+        dx = r - x[i]
+        return c[3, i] + dx * (c[2, i] + dx * (c[1, i] + dx * c[0, i]))
+
     @nb.njit(parallel=True, cache=True)
     def group_vals(vals, IVout, sel, pts, w, Vs, cAs, cVs, static, S0, S1,
                    r, wo, Vt, cAt, cVt, x, c, kA, kV, dz, jwmu, inv_jwe):
@@ -367,6 +373,41 @@ if ENABLED:
             Ix += ux * q
             Iy += uy * q
         return I0, Ix, Iy
+
+    @nb.njit(parallel=True, cache=True)
+    def line_volts(pts, V, cen, area, size, q, x, c, cW, dz, near, far, q7, w7, q3, w3):
+        """Sum over the triangles of charge density q (Nt, E) x Int K_W (Solver.line_voltage) at pts (M, 2), as (M, E)."""
+        M, Nt, E = pts.shape[0], V.shape[0], q.shape[1]
+        out = np.zeros((M, E), np.complex128)
+        for m in nb.prange(M):
+            rx, ry = pts[m, 0], pts[m, 1]
+            row = np.zeros(E, np.complex128)
+            for t in range(Nt):
+                dx, dy = rx - cen[t, 0], ry - cen[t, 1]
+                rho = np.sqrt(dx * dx + dy * dy)
+                rel = np.sqrt(rho * rho + dz * dz) / size[t]
+                k = 0j
+                if rel >= far:
+                    k = _spline1(x, c, rho)
+                    if cW != 0:
+                        k += cW / (FOUR_PI * np.sqrt(rho * rho + dz * dz))
+                else:
+                    b, w = (q7, w7) if rel < near else (q3, w3)
+                    for l in range(w.size):
+                        ex = rx - b[l, 0] * V[t, 0, 0] - b[l, 1] * V[t, 1, 0] - b[l, 2] * V[t, 2, 0]
+                        ey = ry - b[l, 0] * V[t, 0, 1] - b[l, 1] * V[t, 1, 1] - b[l, 2] * V[t, 2, 1]
+                        R = np.sqrt(ex * ex + ey * ey)
+                        s = _spline1(x, c, R)
+                        if cW != 0 and rel >= near:
+                            s += cW / (FOUR_PI * np.sqrt(R * R + dz * dz))
+                        k += w[l] * s
+                k *= area[t]
+                if cW != 0 and rel < near:
+                    k += cW * _static(V[t], rx, ry, abs(dz))[0] / FOUR_PI
+                for e in range(E):
+                    row[e] += k * q[t, e]
+            out[m] = row
+        return out
 
     @nb.njit(parallel=True, cache=True)
     def box_vals(vals, IVout, pb, src, V, cA, cV, q7, w7, q3, w3, cen, area, size, x, c, kA, kV, dz, C, h, a, b,
