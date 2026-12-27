@@ -65,8 +65,9 @@ port; done automatically) or be given (Solver(z0=...)).
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.spatial import cKDTree
-from scipy.special import hankel2, j0, jv
+from scipy.special import hankel2
 
+from .bessel import j0, jv
 from .backref import BackRef
 from .constants import C0, EPS0, MU0
 from .greens import _csqrt_re_pos, _gauss_panels

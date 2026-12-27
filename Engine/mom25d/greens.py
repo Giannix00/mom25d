@@ -45,8 +45,8 @@ Numerical strategy
 
 import numpy as np
 from scipy.interpolate import CubicSpline
-from scipy.special import jv, j0
 
+from .bessel import j0, jv
 from .constants import C0, MU0
 
 

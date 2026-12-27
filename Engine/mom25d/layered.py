@@ -41,8 +41,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.interpolate import CubicSpline
-from scipy.special import j0, jv
 
+from .bessel import j0, jv
 from .constants import C0, MU0
 from .greens import _csqrt_re_pos, _gauss_panels
 

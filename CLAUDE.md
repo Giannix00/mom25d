@@ -95,6 +95,7 @@ Bare module names are in `Engine/mom25d/`.
 | `trimesh.py` | unstructured mesh (`kind="tri"`): structured port feeds + constrained Delaunay (Triangle) with `min_angle` |
 | `freqinterp.py` | `FreqInterp`: Z filled at anchor frequencies, W = jw Z e^{+jk_e R} Lagrange-interpolated in between (`sweep(..., interp=)`) |
 | `antipad.py` | `FrillModel`: via-through-plane antipads, ring-expanded aperture field, C / C_ff blocks |
+| `bessel.py` | compiled J_n and the integral of J_0 for large arrays (decision 72) |
 | `uneven.py` | `UnevenField`: the part of an antipad's field that varies round the via (cos / sin m phi), decision 58 |
 | `lumped.py` | component values (R, L, C, series, parallel, text, Touchstone, series_from_s2p) |
 | `_fast.py` | optional numba kernels for the fill (`group_vals`, `scatter`, `far_entries`, scipy-identical spline lookup); used when numba imports and `MOM25D_NUMBA` != 0 |
@@ -1131,6 +1132,12 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 71. **Warning for coupled feeds without `pairs=`** (2026-12-27; `Solver.FEED_GAP`, test `test_warns_of_feeds_side_by_side`). Two vias side by side (pitch 0.7 mm, through two planes) had norm(S) 1.010 and a reciprocity error of 0.020 at 10 GHz:
     not the vias but the feeds. With `pairs` 0.9999 and 0.0006. The coupling along the feeds stays in S without `pairs`: |S41| twice too high for 8 mm feeds on both sides of 6 mm of line, even 7 line heights apart; at 12 heights the
     error is 0.011 at 15 GHz. What is left with `pairs` at 30 GHz (norm 1.004, reciprocity 0.006) is also there on straight lines: waves from the open ends and the gaps of the feeds.
+72. **Compiled Bessel functions** (2026-12-27; `bessel.py`, tests `test_bessel.py`). scipy's `jv` runs on one thread and takes 150-400 ns per complex value (20-25 ns for real `j0`, `j1`); with several layers or vias through antipads that
+    was half of the time per frequency, and the Struve functions in the ring spectra a sixth. Now Chebyshev series (coefficients from 40-digit arithmetic) in numba, threaded above 60 000 values: 25-40 ns complex, 8-17 ns real, the
+    integral of J0 directly instead of through Struve functions. Error at most 3e-15 (scipy: 5e-15 at x ~ 8000). Caged via through 3 planes, N 1209: 4.2 -> 2.5 s per frequency; S moves by up to 4e-8 at 1 GHz, which is what rounding
+    noise of 4e-16 in the old values gives too. Import `j0`, `j1`, `jv` from `.bessel`, not from scipy, for arrays along a path. Without numba, for small arrays, Re x < 0, |Im x| > 1.5 or order > 12 it calls scipy.
+    - Threads must stay below the point where waking them costs more than the work: with 8 threads 3 000 values took 0.7-6 us each.
+    - BLAS: with 16 threads the LU of N 1300 takes 1.2 s after a pause instead of 0.04 s, with 8 0.55 s, with 2 0.08 s. Keep `OPENBLAS_NUM_THREADS` at 4 (the default here) below N ~ 4000.
 
 ## Validation baseline (keep these numbers when changing things)
 

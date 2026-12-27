@@ -42,8 +42,9 @@ The part of the field that varies round the via is in uneven.py.
 
 import numpy as np
 from scipy.interpolate import CubicSpline
-from scipy.special import hankel2, ive, j0, j1, jv, kv, kve, struve
+from scipy.special import hankel2, ive, kv, kve, struve
 
+from .bessel import int_j0, j0, j1, jv
 from .backref import BackRef
 from .constants import C0, EPS0, MU0
 from .greens import _csqrt_re_pos, _gauss_panels
@@ -69,6 +70,9 @@ def ring_weight(j, r, nodes):
 
 def _int_j0(x):
     """Int_0^x J0(t) dt (real x >= 0)."""
+    y = int_j0(x)
+    if y is not None:
+        return y if np.ndim(x) else float(y.reshape(-1)[0])
     return x * j0(x) + 0.5 * np.pi * x * (j1(x) * _struve(0, x) - j0(x) * _struve(1, x))
 
 

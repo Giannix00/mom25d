@@ -36,8 +36,9 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.signal import fftconvolve
-from scipy.special import hankel2, j0, j1, jv
+from scipy.special import hankel2
 
+from .bessel import j0, j1, jv
 from .constants import EPS0, MU0
 from .integrals import TRI7_BARY, TRI7_W, quad_points
 

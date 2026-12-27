@@ -35,8 +35,9 @@ section heights are left out. The plane has zero thickness.
 
 import numpy as np
 from scipy.interpolate import CubicSpline
-from scipy.special import j0, j1, jv, jvp
+from scipy.special import jvp
 
+from .bessel import ENABLED, NMAX, SMALL, j0, j1, jv
 from .aperture import _input_admittance, _plane_currents
 from .constants import C0, EPS0, MU0
 from .integrals import TRI7_BARY, TRI7_W, quad_points
@@ -77,6 +78,8 @@ def _bessel(n, x):
         if np.any(x.imag):
             return jv(n, x)
         x = x.real
+    if ENABLED and x.size >= SMALL and abs(n) <= NMAX:
+        return jv(n, x)
     if n < 0:
         return (-1) ** n * _bessel(-n, x)
     if n < 2:

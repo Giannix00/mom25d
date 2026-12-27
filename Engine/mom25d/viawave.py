@@ -40,10 +40,10 @@ eliminating them; the FFT solver has the D kernels on its grid (pfft.py).
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import k0 as bk0
-from scipy.special import j0 as bj0
-from scipy.special import jv
 from scipy.special import k1 as bk1
 
+from .bessel import j0 as bj0
+from .bessel import jv
 from .aperture import _hankel, _path, _rho_table
 from .constants import C0, EPS0
 from .greens import _csqrt_re_pos

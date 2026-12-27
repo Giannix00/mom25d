@@ -25,8 +25,9 @@ wave gets the same treatment, evanescent and quasi-static parts get their neares
 
 import numpy as np
 from scipy.ndimage import spline_filter
-from scipy.special import hankel2, j0, jv
+from scipy.special import hankel2
 
+from .bessel import j0, jv
 from .constants import MU0
 from .greens import _gauss_panels
 
