@@ -1361,6 +1361,7 @@ class Solver:
         return np.stack(cols, 1)
 
     OPEN = 1e12  # ohm: an unloaded lumped gap
+    RECIP_WARN = 0.03  # ... or above this |Sij - Sji| at 50 ohm
     FIT_WARN = 0.025  # sweep() warns above this misfit of a feed's line wave, relative to the waves on it
     LINE_WINDOW = (0.12, 0.25)  # rad: fit windows electrically shorter than this get their line data from a higher frequency
     FFT_N = 3000  # "auto": FFT solver above this many unknowns if few couplings are near ...
@@ -1804,10 +1805,18 @@ class Solver:
             return r
         res = np.array([self._misfit.get(f, np.zeros(npt)) for f in r.freqs])
         bad = [p for p in range(npt) if res[:, p].max() > self.FIT_WARN]
+        S = np.nan_to_num(r.renormalize(50.0))
+        gap = np.abs(S - S.swapaxes(1, 2))[:, :npt].max(0)  # a feed with one wave gives S_ij = S_ji
+        if self.components:  # an amplifier's S-parameters are not reciprocal
+            gap[:] = 0.0
+        i, j = np.unravel_index(gap.argmax(), gap.shape)
+        recip = f"|S({r.port_names[i]},{r.port_names[j]}) - S({r.port_names[j]},{r.port_names[i]})| {gap[i, j]:.2f} (linear)" if gap[i, j] > self.RECIP_WARN else ""
+        if recip and not bad:
+            bad = [res.max(0).argmax()]
         if bad:
             at = [f"{r.port_names[p]} ({res[:, p].max():.2f} at {r.freqs[res[:, p].argmax()] / 1e9:.3g} GHz)" for p in bad]
             warnings.warn(f"feed not described by one line wave: port {', '.join(at[:4])}{' ...' if len(at) > 4 else ''}, misfit of current and "
-                          "voltage along the feed relative to its waves (linear); S-parameters off by about as much or more. The feed radiates "
+                          f"voltage along the feed relative to its waves (linear){', ' + recip if recip else ''}; S-parameters off by about as much or more. The feed radiates "
                           "into parallel plates or a surface wave, runs beside other copper or a second feed, or its fit window starts too close "
                           "to a discontinuity. Longer feed or `margin`, fence vias, Solver(pairs=), or fewer GHz.", stacklevel=3)
         return r

@@ -1,5 +1,6 @@
 """Messages about unsuitable feed lines (decision 80)."""
 import re
+import warnings
 
 import pytest
 
@@ -102,3 +103,23 @@ def test_interpolated_sweep_from_low_frequency():
     f = np.r_[0.05, 0.1, 0.2, 0.5, np.linspace(1, 20, 39)] * 1e9
     got = s.sweep(f).renormalize(50)[:8]
     assert np.abs(got - s.sweep(f[:8], interp=None).renormalize(50)).max() < 1.5e-4
+
+
+def test_amplifier_between_feeds_gives_no_feed_warning(tmp_path):
+    """|Sij - Sji| warns only without S-parameter blocks: an amplifier is not reciprocal."""
+    import numpy as np
+
+    from mom25d.lumped import Touchstone
+
+    p = tmp_path / "amp.s2p"
+    p.write_text("# GHz S RI R 50\n1 0 0 3 0 0.01 0 0 0\n10 0 0 3 0 0.01 0 0 0\n")
+    st, lay = Stackup([Dielectric(0.254 * mm, 3.66, 0.004)], {"top": 1}, sigma=5.8e7), Layout()
+    lay.add_rect(-3 * mm, -0.25 * mm, -0.7 * mm, 0.25 * mm)
+    lay.add_rect(0.7 * mm, -0.25 * mm, 3 * mm, 0.25 * mm)
+    lay.add_port("a", (-3 * mm, 0), "-x", 0.5 * mm, 6 * mm)
+    lay.add_port("b", (3 * mm, 0), "+x", 0.5 * mm, 6 * mm)
+    lay.add_sparams("U", Touchstone(str(p)), [((-0.7 * mm, 0), (-0.25 * mm, 0)), ((0.7 * mm, 0), (0.25 * mm, 0))], 0.3 * mm, ground_pad=0.3 * mm)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="feed not described")
+        S = Solver(lay.mesh(0.4 * mm, 0.12 * mm, kind="tri"), st, verbose=False).sweep([5e9], interp=None).renormalize(50)[0]
+    assert abs(S[1, 0]) > 1.5 and abs(S[0, 1]) < 0.1

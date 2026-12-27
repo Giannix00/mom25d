@@ -27,7 +27,7 @@
 - **Closed shielding box with vias: sweeps 3-7 times faster** (decision 83), S within 2e-5: like boxes without vias, the matrix is filled at a few frequencies and interpolated. 49 frequencies, N 1515: 261 -> 54 s. `interp=None` fills every frequency.
 - **Interpolated sweeps more accurate at their low end** (decision 84): |dS| up to 1e-3 -> below 1e-4 between the first two anchor frequencies, for one or two more matrix fills.
 - **Fixed: FFT solver with vias outside the rectangle round all copper** (decision 81), for example stitching vias between two planes beside a line without a pour: S was off by up to 0.02 (linear) at 28 GHz. Dense and H-matrix were right.
-- **New warning "feed not described by one line wave"** (decision 80): the misfit of a port's line wave is above 2.5 %, so its S-parameters are doubtful (S21 and S12 differ). The error "feed line too short or mesh too coarse" says which
+- **New warning "feed not described by one line wave"** (decision 80): the misfit of a port's line wave is above 2.5 %, or S21 and S12 differ by more than 0.03 (linear), so its S-parameters are doubtful. The error "feed line too short or mesh too coarse" says which
   `max_cell` or feed length would do.
 - **New warning "feeds side by side"** for parallel feeds closer than 8 line heights that are not given as `pairs=`: their coupling is not taken off, so crosstalk comes out 3-10 dB too high.
 - **`add_thickness(..., t=)`** (decision 68): with the copper thickness given, the correction also covers the side walls (C was 1-8 % too low).
