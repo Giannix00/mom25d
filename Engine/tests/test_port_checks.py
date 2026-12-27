@@ -85,3 +85,20 @@ def test_low_frequency_against_an_internal_port():
     S = Solver(lay.mesh(0.25 * mm, 0.08 * mm, kind="tri"), st, verbose=False).sweep([0.05e9, 0.2e9], interp=None).renormalize(50)
     assert np.abs(S - S.swapaxes(1, 2)).max() < 5e-4 and np.linalg.norm(S, 2, (1, 2)).max() < 1.0005
     assert np.abs(S[:, 2, 2]) == pytest.approx(1 / 3, abs=2e-3)
+
+
+def test_interpolated_sweep_from_low_frequency():
+    """Interpolated matrix (FreqInterp) at the low end of a sweep: was off by |dS| 1e-3 between the first two anchors."""
+    import numpy as np
+
+    st = Stackup([Dielectric(0.254 * mm, 3.66, 0.004)], {"top": 1}, sigma=5.8e7)
+    lay = Layout()
+    lay.add_rect(-3 * mm, -0.25 * mm, -0.15 * mm, 0.25 * mm)
+    lay.add_rect(0.15 * mm, -0.25 * mm, 3 * mm, 0.25 * mm)
+    lay.add_lumped("R", (-0.15 * mm, 0), (0.15 * mm, 0), 0.5 * mm, 100.0)
+    lay.add_port("a", (-3 * mm, 0), "-x", 0.5 * mm, 5 * mm)
+    lay.add_port("b", (3 * mm, 0), "+x", 0.5 * mm, 5 * mm)
+    s = Solver(lay.mesh(0.4 * mm, 0.12 * mm), st, verbose=False, method="dense")
+    f = np.r_[0.05, 0.1, 0.2, 0.5, np.linspace(1, 20, 39)] * 1e9
+    got = s.sweep(f).renormalize(50)[:8]
+    assert np.abs(got - s.sweep(f[:8], interp=None).renormalize(50)).max() < 1.5e-4

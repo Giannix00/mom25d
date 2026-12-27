@@ -8,7 +8,7 @@ Z changes smoothly with frequency once two things are taken out:
 - the propagation phase between basis functions m and n: W~ = W exp(+j k_e
   R_mn), R_mn the 3D distance between their centres, k_e = k0 * k_ratio.
 
-Z is filled exactly at evenly spaced anchor frequencies; at any other
+Z is filled exactly at evenly spaced anchor frequencies (closer together at the low end); at any other
 frequency W~ is Lagrange-interpolated from the `order`+1 nearest anchors
 (local, piecewise) and Z = W~ exp(-j k_e R) / (jw). Only the order+1
 anchors in use are kept. They are stored in complex128 unless that would not
@@ -75,6 +75,11 @@ class FreqInterp:
             self.step = 0.35 * C0 / (max(self.k_ratio, 1.0) * float(np.linalg.norm(ext)))
         n = max(self.order + 1, int(np.ceil((hi - lo) / self.step - 1e-9)) + 1)
         self.anchors = np.linspace(lo, hi, n) if hi > lo else lo + self.step * (np.arange(n) - n // 2)
+        # The phase factor keeps the charges of a current loop from cancelling exactly, which counts where omega is small: closer
+        # anchors at the low end (|dS| 1e-3 -> 6e-5 at 0.2 GHz, 5e-4 -> 4e-5 at 1.5 GHz)
+        d = np.diff(self.anchors[:2])[0]
+        if hi > lo and np.any((f > lo) & (f < lo + d)):
+            self.anchors = np.sort(np.r_[self.anchors, lo + d * np.array([0.12, 0.4] if lo < 0.1 * d else [0.3] if lo < d else [])])
         self._checked = not self.check
         N = len(pos)
         if self.dtype is None:

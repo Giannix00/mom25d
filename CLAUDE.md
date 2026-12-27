@@ -1195,6 +1195,8 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - A box filled with one dielectric has modes with a vertical field only (TM_mn0): flat copper does not see them, vias do; `plan` adds their poles.
     - 49 frequencies, 2-26 GHz: N 627 69 -> 18 s, N 921 128 -> 19 s, N 1309 187 -> 39 s, N 1515 261 -> 54 s. |dS| <= 2e-5 against exact fills (lossless boxes: 1e-4, and 5e-3 on the flank of one resonance a few tens of MHz wide, which moves by 2e-5 of its frequency), <= 1e-5 from 50 MHz on.
     - Still filled at every frequency: open top (cuts, not only poles), inner planes / antipads, quasi-static vias, `f_ref`. There `sweep(adaptive=1e-3)` solves 13-16 of 49 points, |dS| up to 2e-4.
+84. **Interpolated sweeps: anchors closer together at the low end** (2026-12-27; `FreqInterp.setup`, test `test_interpolated_sweep_from_low_frequency`). The phase factor exp(j k R) keeps the charges of a current loop from cancelling exactly in the interpolated matrix; between the first two
+    anchors omega is small and that shows. One more anchor at 0.3 of the first step, two (0.12, 0.4) if the sweep starts below a tenth of a step, none if it starts above one step. |dS| to exact fills, 100 ohm in a 6 mm line, start at 0.05 / 0.5 / 2 GHz: 9.5e-4 / 4.9e-4 / 1.1e-4 -> 6e-5 / 4e-5 / 2e-5. One or two more fills (6 -> 7-8).
 
 ## Validation baseline (keep these numbers when changing things)
 

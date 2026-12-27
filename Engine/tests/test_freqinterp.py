@@ -36,7 +36,7 @@ def test_interpolated_sweep_matches_exact():
     ex = sol.sweep(f, interp=None).renormalize(50)
     fi = FreqInterp(step=4e9, order=3)
     S = sol.sweep(f, interp=fi).renormalize(50)
-    assert fi.n_fills == 4
+    assert fi.n_fills == 5  # four and one more at the low end (decision 84)
     assert np.abs(S - ex).max() < 1e-3
     on = [0, -1]  # requested points that coincide with anchors (1, 9 GHz)
     assert np.abs(S[on] - ex[on]).max() < 1e-5
