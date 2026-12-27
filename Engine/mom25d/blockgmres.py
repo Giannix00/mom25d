@@ -31,7 +31,7 @@ def block_gmres(matvec, B, prec, rtol=1e-6, maxiter=600, basis=1600):
     Mb = prec(np.asfortranarray(B))
     mn = np.linalg.norm(Mb, axis=0)
     mn[mn == 0] = 1
-    its, steps, ptol, last, cycles = np.zeros(p, int), 0, rtol, None, 0
+    its, steps, ptol, got, last, cycles = np.zeros(p, int), 0, rtol, rtol, None, 0
     Z = Mb
     while True:
         res = np.linalg.norm(R, axis=0) / bn
@@ -42,7 +42,7 @@ def block_gmres(matvec, B, prec, rtol=1e-6, maxiter=600, basis=1600):
             # prec damps most of it (0.64 at |prec(r)| 4e-7), and the tighter ptol of the next cycle brings it down
             if cycles > 1 and np.all(res > 0.5 * last):
                 break
-            ptol = max(1e-14, ptol * 0.5 * min(1.0, rtol / res.max()))
+            ptol = max(1e-14, min(ptol, got) * 0.5 * min(1.0, rtol / res.max()))  # got: what the last cycle reached
         last = res
         scale = np.linalg.norm(Z, axis=0)
         scale[scale == 0] = 1
@@ -78,6 +78,7 @@ def block_gmres(matvec, B, prec, rtol=1e-6, maxiter=600, basis=1600):
             blocks.append(Q)
             steps += 1
             pr = np.linalg.norm(G[ncol:], axis=0) * scale / mn
+            got = pr.max()
             its[pr > ptol] = steps
             if np.all(pr <= ptol):
                 break

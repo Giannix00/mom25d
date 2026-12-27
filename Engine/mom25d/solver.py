@@ -723,23 +723,29 @@ def _resample(s, t, y):
     return np.vander((s - c) / w, n + 1) @ np.linalg.lstsq(np.vander((t - c) / w, n + 1), y, rcond=None)[0]
 
 
-def _wave_residual(g, s_list, I_list, V_list, v_weight=VOLTAGE_WEIGHT, z0=None):
-    """[(A, B), ...], Z0 and squared relative residual of the samples for a given gamma (and Z0: None fits it)."""
-    Inrm = sum(np.sum(np.abs(I) ** 2) for I in I_list)
-    Vnrm = sum(np.sum(np.abs(V) ** 2) for V in V_list)
-    coefs, res, U_all, V_all = [], 0.0, [], []
-    for s, I, V in zip(s_list, I_list, V_list):
-        ep, em = np.exp(g * s), np.exp(-g * s)
-        M = np.stack([ep, em], 1)
-        c, *_ = np.linalg.lstsq(M, I, rcond=None)
-        coefs.append(c)
+def _wave_groups(s_list, I_list, V_list):
+    """Data sets with the same sample points together: [(s, I (Ns, n), V (Ns, n), their numbers), ...] and the norms of I, V."""
+    num = {}
+    for k, s in enumerate(s_list):
+        num.setdefault(np.asarray(s).tobytes(), []).append(k)
+    groups = [(s_list[k[0]], np.stack([I_list[j] for j in k], 1), np.stack([V_list[j] for j in k], 1), k) for k in num.values()]
+    return groups, *(sum(np.sum(np.abs(g[q]) ** 2) for g in groups) for q in (1, 2))
+
+
+def _wave_residual(g, data, v_weight=VOLTAGE_WEIGHT, z0=None):
+    """[(A, B), ...], Z0 and squared relative residual of the samples (_wave_groups) for a given gamma (and Z0: None fits it)."""
+    groups, Inrm, Vnrm = data
+    coefs, res, W = [None] * sum(len(q[3]) for q in groups), 0.0, []
+    for s, I, V, num in groups:
+        M = np.stack([np.exp(g * s), np.exp(-g * s)], 1)
+        c = np.linalg.lstsq(M, I, rcond=None)[0]
         res += np.sum(np.abs(M @ c - I) ** 2) / Inrm
-        U_all.append(c[0] * ep - c[1] * em)
-        V_all.append(V)
-    U, V = np.concatenate(U_all), np.concatenate(V_all)
+        W.append((M @ (c * [[1], [-1]]), V))
+        for j, k in enumerate(num):
+            coefs[k] = c[:, j]
     if z0 is None:
-        z0 = np.vdot(U, V) / np.vdot(U, U)
-    res += v_weight * np.sum(np.abs(V - z0 * U) ** 2) / Vnrm
+        z0 = sum(np.vdot(U, V) for U, V in W) / sum(np.vdot(U, U) for U, _ in W)
+    res += v_weight * sum(np.sum(np.abs(V - z0 * U) ** 2) for U, V in W) / Vnrm
     return coefs, z0, res
 
 
@@ -761,9 +767,10 @@ def fit_waves(s_list, I_list, V_list, gamma0, lossless=False, v_weight=VOLTAGE_W
     Returns gamma, Z0, [(A, B), ...], relative residual.
     """
     scale = abs(gamma0.imag)
+    data = _wave_groups(s_list, I_list, V_list)
 
     def solve(g):
-        return _wave_residual(g, s_list, I_list, V_list, v_weight)
+        return _wave_residual(g, data, v_weight)
 
     if lossless:
         lo, hi = bounds
@@ -1830,7 +1837,7 @@ class Solver:
                                              v_weight=self.v_weight)
             else:
                 gm, z0 = lines[k]
-                coefs, _, r = _wave_residual(gm, s_list, I_list, V_list, self.v_weight, z0)
+                coefs, _, r = _wave_residual(gm, _wave_groups(s_list, I_list, V_list), self.v_weight, z0)
                 r = np.sqrt(r)
             for (p, e), (a, bb) in zip(keys, coefs):
                 Acoef[p, e], Bcoef[p, e] = a, bb
