@@ -1176,6 +1176,9 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 80. **sweep() warns when one wave does not describe a feed** (2026-12-27; `Solver._check_ports`, `FIT_WARN = 0.03`, tests `test_port_checks.py`). Relative misfit of the wave fit, worst frequency per port. On 29 random boards it separates cleanly:
     above 0.03 |Sij - Sji| at 50 ohm was 0.04-0.17, below it at most 0.024. Seen on lines between two planes in mixed dielectrics at 28 GHz (they leak into the plate mode, alpha about 95 Np/m). `S` itself is made reciprocal in magnitude by the
     choice of Z0, so look at the phase of S21 / S12 or at `renormalize(50)`. "Feed line too short" now names the `max_cell` or the feed length that would do.
+81. **FFT solver: vias beside all copper** (2026-12-27; `PFFTOperator._grid_setup`, test `test_vias_beside_all_copper`). The grid covered the copper only. A full-wave via outside the rectangle round it (plane to ground, no pad, no pour) wrote its
+    charge to nodes beyond the grid's edge, i.e. somewhere else on it: |dS| to the dense solver 0.0016 / 0.013 / 0.021 at 9 / 20 / 28 GHz on a line pair through one plane with two stitching vias 0.95 mm away; now 5e-4 at 28 GHz. In the code
+    since decision 52. The grid and `rho_max` now include the vias. Found by solving 40 random boards with all three solvers (`dense`, `pfft`, `hmatrix`): do that after any change to one of them.
 
 ## Validation baseline (keep these numbers when changing things)
 

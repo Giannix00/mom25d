@@ -224,6 +224,28 @@ def test_compressed_solvers_match_dense(case, method):
     assert b._hop.nl_via and max(b._hop.stats["gmres_iterations"]) < 30
 
 
+@pytest.mark.parametrize("method", ["pfft", "hmatrix"])
+def test_vias_beside_all_copper(method):
+    """Vias from a plane to ground without pads, outside the rectangle round the copper: they fell off the grid of the FFT solver
+    (|dS| 0.02 at 28 GHz)."""
+    pytest.importorskip("numba")
+    st = Stackup([Dielectric(0.36 * mm, 7.6), Dielectric(0.19 * mm, 4.0), Dielectric(0.11 * mm, 3.2)], {"bot": 1, "top": 3}, "air",
+                 planes={"P": 2})
+    lay, w = Layout(), 0.19 * mm
+    lay.add_plane("P")
+    lay.add_rect(-1.5 * mm, -w / 2, 0, w / 2, layer="top")
+    lay.add_rect(0, -w / 2, 1.5 * mm, w / 2, layer="bot")
+    lay.add_via(0, 0, 0.25 * mm, 0.45 * mm, top="top", bottom="bot", antipad=0.8 * mm)
+    for y in (-0.95, 0.95, 4.0):
+        lay.add_via(0, y * mm, 0.25 * mm, 0.25 * mm, top="P", bottom="gnd")
+    lay.add_port("1", (-1.5 * mm, 0), "-x", w, 5 * mm, layer="top")
+    lay.add_port("2", (1.5 * mm, 0), "+x", w, 5 * mm, layer="bot")
+    m = lay.mesh(0.3 * mm, 0.05 * mm, kind="grid")
+    f = np.array([3, 15]) * GHz
+    a, b = (Solver(m, st, verbose=False, method=k).sweep(f, interp=None).S for k in ("dense", method))
+    assert np.abs(a - b).max() < 3e-4
+
+
 def test_auto_method_with_full_wave_vias(monkeypatch):
     pytest.importorskip("triangle")
     pytest.importorskip("numba")

@@ -1074,7 +1074,7 @@ class Solver:
         self._box_plan = None  # BoxInterp of the adaptive sweep going on
         self._gap_c = None  # capacitance of the box ports' gaps, on first use
         self.z0_fixed = None if z0 is None else np.asarray(z0, float)
-        v = mesh.nodes
+        v = np.vstack([mesh.nodes] + [np.reshape(q.xy, (1, 2)) for q in mesh.vias])  # vias between planes may stand beside all copper
         self.rho_max = 1.02 * np.hypot(*(v.max(0) - v.min(0)))
         if self.box is not None:  # images: up to the box diagonal plus a cell
             self.rho_max = 1.1 * np.hypot(self.box[2] - self.box[0], self.box[3] - self.box[1])

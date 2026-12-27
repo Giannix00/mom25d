@@ -385,6 +385,8 @@ class PFFTOperator(HOperator):
         m, g, S = self.solver.mesh, self.geom, self.S
         self.nl = len(m.layer_names)
         lo, hi = m.verts.min((0, 1)), m.verts.max((0, 1))
+        if self.wave is not None:  # vias between planes may stand beside all copper
+            lo, hi = np.minimum(lo, self.wave.xy.min(0)), np.maximum(hi, self.wave.xy.max(0))
         self.o = lo - S * self.h
         self.shape = tuple(int(k) for k in np.floor((hi - self.o) / self.h) + S + 1)
         self.tlev = np.asarray(m.tri_layer, np.int64)
