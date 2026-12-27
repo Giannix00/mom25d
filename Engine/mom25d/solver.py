@@ -948,8 +948,7 @@ class Solver:
                     the strong couplings (0.3 there).
         vias      : "auto" (default): full-wave vertical via currents, coupled to the traces and varying linearly along each
                     segment (viawave.py), and every barrel as 4 filaments (Mesh.split_barrels, done here on `mesh` unless it is
-                    split already), except vias that pass a plane without connecting to it and via ports. In a shielding box,
-                    where these do not exist: quasi-static, with a warning.
+                    split already), except vias that pass a plane without connecting to it and via ports.
                     "full": full-wave, barrels as the mesh has them.
                     "quasi-static": the default before decision 53: one uniform current per via, not coupled to the traces.
                     Coupling between lines through stitched ground came out 15-30 dB too high with it.
@@ -973,9 +972,6 @@ class Solver:
             mesh = mesh.unsplit_barrels()  # split by another Solver, not by the user
         self.vias_full = vias == "full" and bool(getattr(mesh, "n_vias", 0))
         self._wave = None
-        if self.vias_full:
-            if getattr(mesh, "box", None) is not None:
-                raise NotImplementedError("vias='full' with a shielding box")
         self.mesh = mesh
         self.sub = substrate
         self.stack = substrate if isinstance(substrate, Stackup) else substrate.to_stackup()
@@ -1099,12 +1095,6 @@ class Solver:
         without a given antipad, stay one filament; through given antipads a barrel gets 8 (decision 67)."""
         if not getattr(mesh, "n_vias", 0):
             return mesh, "quasi-static"
-        if getattr(mesh, "box", None) is not None:
-            import warnings
-
-            warnings.warn("quasi-static vias: full-wave vias do not work with a shielding box. Coupling through stitched ground may "
-                          "come out 15-30 dB too high (LIMITATIONS.md)", stacklevel=3)
-            return (mesh.unsplit_barrels() if getattr(mesh, "auto_split", False) else mesh), "quasi-static"
         if getattr(mesh, "barrel_split", 1) == 1:
             z = {**{n: st.level_z(n) for n in list(st.metals) + list(st.planes)}, "gnd": -1.0}
             ports = {q["via"] for q in getattr(mesh.layout, "internal_ports", []) if q["kind"] == "via"}

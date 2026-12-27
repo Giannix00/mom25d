@@ -29,7 +29,10 @@ tails are taken out in closed form. Spatial arguments: axis to axis, at least th
 Antipads: the plate current of a linear function (barrel charge between two planes, part of the capacitance of a caged via)
 enters the frill equations in frill_columns; the uniform part is antipad.FrillModel's.
 
-Not covered: segments through a plane aperture (decision 36, still quasi-static), a shielding box. The vertical current of thick-metal
+Shielding box: the walls add the images of vertical current and charge, minus one per reflection (SectionKernels.images,
+decision 76).
+
+Not covered: segments through a plane aperture (decision 36, still quasi-static). The vertical current of thick-metal
 side walls sees the vias through the charges at its two levels only, not through their vector potential (decision 60: up to 2 deg in
 the phase of a via at 30 GHz with 35 um copper, 0.8 dB in a coupling of -43 dB).
 
@@ -42,8 +45,10 @@ from scipy.interpolate import CubicSpline
 from scipy.special import k0 as bk0
 from scipy.special import k1 as bk1
 
+from . import _fast
 from .bessel import j0 as bj0
 from .bessel import jv
+from .box import SIGNS, BoxTable
 from .aperture import _hankel, _path, _rho_table
 from .constants import C0, EPS0
 from .greens import _csqrt_re_pos
@@ -65,9 +70,10 @@ class SectionKernels:
     """Kernels of the via pieces of one stack section (a Stackup without inner planes) at one frequency.
 
     spans : [(zb, zt)] distinct pieces, on interfaces, measured from the section's bottom. Functions are numbered
-    2 * span + (0: p, 1: l). levels : metal level names of the section. rho_max None: no tables (plate_current only)."""
+    2 * span + (0: p, 1: l). levels : metal level names of the section. rho_max None: no tables (plate_current only).
+    box : (a, b, reach) of a shielding box: images() for the walls (box.BoxTable)."""
 
-    def __init__(self, freq, sec, spans, rho_max):
+    def __init__(self, freq, sec, spans, rho_max, box=None):
         self.k0 = k0 = 2 * np.pi * freq / C0
         self.levels = list(sec.metals)
         g = LayeredGreens.__new__(LayeredGreens)  # spectral part only
@@ -115,6 +121,9 @@ class SectionKernels:
                                          + self.C[2][:, None] / q ** 2)
 
         self.spl = CubicSpline(rho, _hankel(rho, rem, _path(k0, kmax_r, tmin, rho_max), 0).T)
+        if box is not None:  # vertical currents and charges alike change sign with every reflection
+            self.box = box
+            self.tab = BoxTable(self._spectral, box[0], box[1], kmax_r, k0, box[2], odd=range(self.C.shape[1]))
 
     def plate_current(self, kr, top):
         """k^2 i - s (nf, K) at the PEC below (top=False) or above the section: with the conduction current s it is the
@@ -209,6 +218,22 @@ class SectionKernels:
     def K(self, m, n, rho):
         return self._eval(np.asarray(rho, float), self.nf * self.nl + m * self.nf + n)
 
+    def images(self, p, q, m, level=None, n=None):
+        """What the walls of the box add to D(m, level) or K(m, n) between points p and q (.., 2), from the corner of the box."""
+        sel = m * self.nl + level if n is None else self.nf * self.nl + m * self.nf + n
+        x, y, x1, y1, sel = np.broadcast_arrays(p[..., 0], p[..., 1], q[..., 0], q[..., 1], sel)
+        shape, (x, y, x1, y1) = x.shape, (np.ascontiguousarray(v, float).ravel() for v in (x, y, x1, y1))
+        sel, (a, b, _) = np.ascontiguousarray(sel, np.int64).ravel(), self.box
+        out = 0.0
+        for sx, sy in SIGNS:
+            dx, dy = np.abs(x - sx * x1), np.abs(y - sy * y1)
+            dx, dy = np.where(dx > a, 2 * a - dx, dx), np.where(dy > b, 2 * b - dy, dy)
+            t = _fast.box_pick(self.tab.c, self.tab.h, dx, dy, sel)
+            if (sx, sy) != (1, 1):
+                t = t + self._eval(np.maximum(np.hypot(dx, dy), 1e-3 * self.g.t.min()), sel)
+            out = out + sx * sy * t
+        return out.reshape(shape)
+
 
 def section_pieces(st, via_spans, on):
     """{section: (spans, rows)} of the via segments with on: distinct (zb, zt) from the section's bottom; per piece the
@@ -240,6 +265,9 @@ class ViaWave:
         m = self.mesh = solver.mesh
         self.geom = geom = geom or solver.geometry()
         self.rho_max = solver.rho_max
+        b = solver.box
+        self.box = None if b is None else (b[2] - b[0], b[3] - b[1], solver._box_reach)
+        self.org = np.zeros(2) if b is None else np.array(b[:2], float)
         nv = geom.nv
         op = np.zeros(nv, bool) if geom.via_open is None else np.asarray(geom.via_open, bool)
         self.on = ~op
@@ -263,11 +291,16 @@ class ViaWave:
         rr = np.maximum(d0, np.maximum(self.rad[:, None], self.rad[None, :]))
         self.secs = {}
         for s, (spans, rows) in self.pieces.items():
-            sec = SectionKernels(freq, self.st.section_stack(s), spans, self.rho_max)
+            sec = SectionKernels(freq, self.st.section_stack(s), spans, self.rho_max, self.box)
             self.secs[s] = sec
             seg, fn, co = self.piece_data(s)
             r = rr[np.ix_(seg, seg)]
             Kl = [[sec.K(fn[:, None, a], fn[None, :, b], r) for b in range(2)] for a in range(2)]
+            if self.box is not None:
+                p = self.xy[seg] - self.org
+                for a in range(2):
+                    for b in range(2):
+                        Kl[a][b] = Kl[a][b] + sec.images(p[:, None], p[None], fn[:, None, a], n=fn[None, :, b])
             KK[np.ix_(seg, seg)] += Kl[0][0]
             T = Kl[0][0] * co[None, :, 0] + Kl[0][1] * co[None, :, 1]
             KK[np.ix_(seg, nv + seg)] += T
@@ -304,7 +337,10 @@ class ViaWave:
                     p = P[tri[k]] - c[k][:, None]
                     rho = np.maximum(np.hypot(p[..., 0], p[..., 1]), self.rad[seg[q[k]]][:, None])
                     for a in range(2):
-                        out[k, a] = (sec.D(fn[q[k], a][:, None], i, rho) * W[tri[k]]).sum(-1)
+                        v = sec.D(fn[q[k], a][:, None], i, rho)
+                        if self.box is not None:
+                            v = v + sec.images(P[tri[k]] - self.org, c[k][:, None] - self.org, fn[q[k], a][:, None], level=i)
+                        out[k, a] = (v * W[tri[k]]).sum(-1)
         return out
 
     def fields(self):

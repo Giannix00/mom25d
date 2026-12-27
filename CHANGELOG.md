@@ -12,6 +12,9 @@
 - **Medium models 2-5 times faster: `method="auto"` takes the FFT solver from 3000 unknowns**, before 7000 (decision 74), unless the mesh is very uneven or has plane openings. N 4474: 4.4 -> 1.1 s per frequency; S changes by up to 5e-5 from 1 GHz.
   `FreqInterp` and `memory_estimate()` work with the dense solver only: `Solver(method="dense")` as before.
 - **Plane openings 2.5 times faster** (decision 75): slotted GCPW, N 4793, 23.0 -> 9.2 s per frequency; S changes by 2e-6.
+- **Results change: full-wave vias in a shielding box** (decision 76), so far quasi-static with a warning. Coupling of two lines past a stitched pour in a closed box, 5-20 GHz: within 0.6 dB of Palace, quasi-static up to 6 dB off.
+  As before: `vias="quasi-static"`.
+- **Stitched boards below 0.3 GHz: 2-3 times faster** with the FFT solver (N 8405: 20 -> 8 s per frequency), same result.
 - **New warning "feeds side by side"** for parallel feeds closer than 8 line heights that are not given as `pairs=`: their coupling is not taken off, so crosstalk comes out 3-10 dB too high.
 - **`add_thickness(..., t=)`** (decision 68): with the copper thickness given, the correction also covers the side walls (C was 1-8 % too low).
 - **Results change: vias through antipads** (decision 67), every via with `antipad=` and the default `vias="auto"`. The barrel now has 8 filaments, so its current may vary round the via; the current enters the pad

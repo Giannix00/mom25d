@@ -337,21 +337,44 @@ def test_no_barrel_charge_at_a_plane_without_antipad():
     assert abs(abs(a[0, 0]) - abs(b[0, 0])) < 0.04 and abs(np.angle(a[1, 0] / b[1, 0], deg=True)) < 2
 
 
-def test_default_vias_fall_back_with_a_warning():
-    """Shielding box: quasi-static vias, as drawn, with a warning; not when they are asked for."""
-    lay = Layout()
-    lay.add_rect(-1 * mm, -W / 2, 1 * mm, W / 2)
-    lay.add_port("1", (-1 * mm, 0), "-x", W, 4 * mm)
-    lay.add_via(0, 0, drill=0.3 * mm)
-    st = Stackup([Dielectric(H, 3.66)] * 2, {"top": 1}, "pec")
-    lay.add_box(-6 * mm, -3 * mm, 3 * mm, 3 * mm)
-    m = lay.mesh(0.4 * mm)
-    with pytest.warns(UserWarning, match="shielding box"):
-        s = Solver(m, st, verbose=False)
-    assert not s.vias_full and len(s.mesh.vias) == 1
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        Solver(m, st, verbose=False, vias="quasi-static")
+def test_vias_in_a_box():
+    """Full-wave vias in a shielding box (decision 76): the kernels of the walls against the sum over all lateral images of the open
+    ones (lossy stack, so that sum converges); a large box over a line with stitched ground equals the open model."""
+    from mom25d.box import SIGNS
+    from mom25d.viawave import SectionKernels
+
+    st = Stackup([Dielectric(0.3 * mm, 3.66, 0.25), Dielectric(0.3 * mm, 3.3, 0.25), Dielectric(0.4 * mm, 3.0, 0.25)],
+                 {"m1": 1, "m2": 2}, "pec")
+    a, b, q = 12 * mm, 9 * mm, np.arange(-4, 5)
+    spans = [(0, 0.3 * mm), (0.3 * mm, 0.6 * mm)]
+    box, free = SectionKernels(28.0 * GHz, st, spans, 0.16, (a, b, 1.1)), SectionKernels(28.0 * GHz, st, spans, 0.16)
+    for p, r in (((3, 4), (3.4, 4.3)), ((10, 1), (11, 7)), ((6, 0.2), (6.5, 0.3))):
+        p, r = np.array(p) * mm, np.array(r) * mm
+        for kw in [dict(m=m, level=i) for m in range(4) for i in range(2)] + [dict(m=m, n=n) for m in range(4) for n in range(4)]:
+            def ker(R):
+                return free.D(kw["m"], kw["level"], R) if "level" in kw else free.K(kw["m"], kw["n"], R)
+
+            ref = sum(sx * sy * ker(np.hypot(*np.meshgrid(p[0] - sx * r[0] + 2 * a * q, p[1] - sy * r[1] + 2 * b * q))).sum()
+                      for sx, sy in SIGNS) - ker(np.array([np.hypot(*(p - r))]))[0]
+            assert abs(box.images(p, r, **kw) - ref) < 1e-5 * abs(ker(np.array([0.5 * mm]))[0])
+
+    S = []
+    for walls in (False, True):
+        lay = Layout()
+        lay.add_rect(-3 * mm, -W / 2, 3 * mm, W / 2)
+        lay.add_rect(-0.3 * mm, W / 2, 0.3 * mm, 2.1 * mm)
+        lay.add_rect(-3 * mm, 0.9 * mm, 3 * mm, 2.1 * mm)
+        for x in (-2, 0, 2):
+            lay.add_via(x * mm, 1.5 * mm, drill=0.3 * mm, pad=0.5 * mm)
+        for n, x, d in (("1", -3, "-x"), ("2", 3, "+x")):
+            lay.add_port(n, (x * mm, 0), d, W, 8 * mm)
+        if walls:
+            lay.add_box(-12 * mm, -8 * mm, 12 * mm, 8 * mm)
+        s = Solver(lay.mesh(0.5 * mm, 0.15 * mm), Stackup([Dielectric(H, 3.66, 0.02), Dielectric(6 * mm, 1.0)], {"top": 1}, "air"),
+                   verbose=False, method="dense")
+        assert s.vias_full
+        S.append(s.sweep([3 * GHz, 8 * GHz], interp=None).S)
+    assert np.abs(S[1] - S[0]).max() < 2e-3 and np.abs(S[1] - S[1].transpose(0, 2, 1)).max() < 1e-4
 
 
 def through(planes, f, cell=0.25, edge=0.06):

@@ -1148,6 +1148,11 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 75. **Plane openings: quadrature by distance, far pairs compiled** (2026-12-27; `aperture._near_values`, `_fast.aperture_far`, test `test_coupling_compiled_equals_numpy`). Every pair of an opening and a metal triangle closer than 5 dz had both cut into
     parts of dz, up to 112 x 112 points. The kernel is only that narrow right under the metal: now the parts are at most hypot(dz, distance between the triangles). |dS| 2e-6 against the old rule, which is itself 5e-6 from one twice as fine.
     A 3-point rule for the smallest ratios gained 5 % and cost 4 times the error. The far pairs are summed without (points x points) matrices. Slotted GCPW, N 4793 with 1388 in the opening: 23.0 -> 9.2 s per frequency.
+76. **Full-wave vias in a shielding box** (2026-12-27; `viawave.SectionKernels.images`, test `test_vias_in_a_box`). The D and K kernels are vertical-current / charge quantities, so every wall reflection changes their sign (as gV and gW in `box.py`): image pairs
+    with the open kernel plus a `BoxTable` of all the others. Kernels against the sum over 81 lateral images: 3e-6. `vias="auto"` therefore no longer falls back to quasi-static in a box, and the warning is gone.
+    Two 50 ohm lines, 2.8 mm apart, stitched pour between them, closed box 12 x 8 x 2.75 mm, against Palace (order 2, 96 k tets; 49 k tets within 0.35 dB), port capacitance fitted out, 5 / 10 / 15 / 20 GHz: near-end coupling
+    -59.2 / -46.1 / -50.5 / -39.7 dB Palace, -59.5 / -46.4 / -50.6 / -40.2 full-wave, -58.8 / -45.9 / -56.6 / -36.6 quasi-static; far end within 0.3 dB (quasi-static 1.9 dB). Sweeps still fill every frequency (`BoxInterp.why_not`).
+    The sparse LU of the FFT / H-matrix preconditioner without pivoting is accepted at a residual of 1e-3 instead of 1e-6 (GMRES checks the solution): stitched boards below 0.3 GHz 20 -> 8 s per frequency, same iterations.
 
 ## Validation baseline (keep these numbers when changing things)
 
