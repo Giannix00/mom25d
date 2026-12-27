@@ -95,6 +95,7 @@ def test_layouts(board):
     for s in board.sections():
         lay, mesh = pl.build(s)
         assert mesh.n_unknowns > 200
+        assert mesh.edge_growth == 0  # the copper already carries stack.edge_delta, fitted on meshes without the edge correction
         with warnings.catch_warnings():
             warnings.simplefilter("error")  # every bridge has an open slot: the voltage is spread (decision 55)
             assert np.all(np.abs(mesh.lumped_vectors()).max(0) > 0)

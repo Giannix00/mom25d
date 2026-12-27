@@ -176,4 +176,4 @@ class Placer:
         lay = m.Layout()
         self.place(lay, list(getattr(sec["rf"], "geoms", [sec["rf"]])), gnd, sec["vias"], sec["origin"], gp, feeds=fd,
                    pads=pads, band=band)
-        return lay, lay.mesh(M["max_cell"] * 1e-3, edge_cell=M["edge_cell"] * 1e-3, kind="tri")
+        return lay, lay.mesh(M["max_cell"] * 1e-3, edge_cell=M["edge_cell"] * 1e-3, kind="tri", **self.st.mesh_options)

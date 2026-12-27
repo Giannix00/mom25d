@@ -162,7 +162,7 @@ class Project:
     # ---------------------------------------------------------------- solving
     def mesh(self, lay):
         M = self.cfg.m
-        return lay.mesh(M["max_cell"] * 1e-3, edge_cell=M["edge_cell"] * 1e-3, kind="tri")
+        return lay.mesh(M["max_cell"] * 1e-3, edge_cell=M["edge_cell"] * 1e-3, kind="tri", **self.b.stack.mesh_options)
 
     def run(self, name, lay, freqs=None, method="dense", keep=False, lossless=False):
         m = mom25d()

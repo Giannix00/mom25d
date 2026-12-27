@@ -1123,6 +1123,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Thick metal: the side walls carry no charge, which is worth 0.10-0.12 x t per edge (exact bars against two sheets, w 0.15-0.4, h 0.1-0.25, t 0.018-0.07 mm, single and pairs; C 0.3-8 % low). `add_thickness(t=)` adds that; the layout does
       not know t by itself. 0.36 x 0.035 mm bar, exact 80.64 ohm: 83.22 -> 81.77 without t, 80.95 with it.
     - Not moved: feeds along their direction, copper on a box wall; at most a quarter of the gap to other copper. Tests that need the drawn area or put given fields on a mesh use `edge_growth=0`.
+    - Copper that already carries an edge offset fitted on mom25d lines (`EDGE_DELTA` in scripts) holds the mesh's share too: mesh it with `edge_growth=0`, or Z0 comes out 1-2 % low. `mom25d.rfpcb` does so whenever `stack.edge_delta` is not 0 (default 0.018 mm), so its results stay.
     - Transition of `test_planes.py`, stitched, 11.5 GHz: |S21| 0.970 -> 0.960 on the coarse grid (openEMS 0.979), 0.978 with 0.2 / 0.02 mm cells: errors that cancelled before.
 69. **Port voltage: the mean over the cells across the line** (2026-12-27; `PortModel`, test `test_port_voltage_is_the_mean_over_the_cells`). It was sampled at 0.1 and 0.3 of the width from the middle. The solution keeps the mean
     potential of every triangle constant over the copper, not the potential itself, which is higher in the middle of a cell: Z0 too high by 3 % for one or two cells across (uniform strip: 1.587 against 1.5 in the logarithm), 1 % for four,

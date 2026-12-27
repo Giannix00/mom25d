@@ -6,6 +6,7 @@
   the current and charge at an edge. Z0 against exact static values, with the next item: +1 to +7 % -> within 0.5 %, lines one cell wide included. Caged vias, |S11| (linear) minus Palace, 10-30 GHz, 1-10 planes: up to 0.023 -> up to 0.007.
   eps_eff rises by 0.1-0.35 %, so resonances come out about 0.1 % lower. Inner corners of bends, tees and steps move 3 times as far (decision 79): |S11| of a square bend on a coarse mesh, 30 GHz,
   0.016 -> 0.005 off the converged value. Same unknowns and run time. As before: `lay.mesh(..., edge_growth=0)`; use that when the copper already carries hand-made edge offsets.
+  **Scripts with a fitted edge offset (`EDGE_DELTA`) need `edge_growth=0`** or a new fit. `mom25d.rfpcb` boards with `stack.edge_delta` (the default) are meshed that way: no change there.
 - **Results change: port voltage of narrow lines** (decision 69): Z0 came out 3 % too high for a line one or two cells wide, 1 % for four cells, 0.1 % for wide lines, because the voltage was read near the middle of the cells.
 - **Models with several vias through antipads: up to 10 times faster** (decision 70), same result. Two signal vias through two planes, N 2323: 88 -> 7 s per frequency.
 - **Faster fill with several layers or antipads** (decision 72): compiled, threaded Bessel functions, same result. Caged via through three planes, N 1209: 4.2 -> 2.5 s per frequency. Needs numba, as the other compiled parts.
