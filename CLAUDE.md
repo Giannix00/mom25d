@@ -1208,7 +1208,16 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     plane, so the port vector now takes the segment that ends there: +1 at the lower end, -1 at the upper one (segment currents count down), i.e. always barrel -> plane. No new kernel. A via may have a port at both ends.
     - Top ground: a plane with a layer (air) on it, `Stackup([..., Dielectric(1e-3, 1.0)], planes={"TG": n})`. The cover of `top="pec"` has no name a via can end on.
     - Check: ports in the plane above against the same board upside down with its ports in the ground, 1-30 GHz, with and without a plane passed through antipads: |dS| < 1e-7. Dense, H-matrix and FFT solver agree within 3e-5.
-    - As before: the hole in the plane (its capacitance, the coax behind it) is not in the model, the barrel is one filament.
+    - Without `hole=` as before: the hole in the plane is not in the model, the barrel is one filament.
+87. **The hole of a via port** (2026-12-27; `add_via_port(..., hole=diameter)`, tests `test_via_port_hole_*`, `test_board_halves_joined_at_their_port_holes`). The capacitance between barrel and hole edge was missing: against Palace S21 was 12 / 18 deg off at 30 GHz (0.2 mm barrel, 0.30 / 0.24 mm hole).
+    - Model: an antipad frill (`antipad.py`) with one side (`sides` in `Mesh.frills`), one unknown V0, the voltage barrel -> plane, with a coax's TEM field ln(b/r) / ln(b/a) and no uneven fields; and a via segment of no length (`port` in `Mesh.via_segments`) that carries the port current out
+      of the node. The port vector sits on that segment. Segments of no length get no linear via function (`viawave.py`). The barrel is split into 8 filaments, as at an antipad.
+    - The hole free (8 rings, 1/r edge field not forced) gives nearly the same: its max |dS| to Palace differs by up to 0.007. TEM is kept: one unknown, and it is what a coax behind the plane forces.
+    - A stack without inner planes is one section with its own kernels (`section_greens`); before, the frill code took "no metal here" and lost the coupling to the copper. A one-layer microstrip uses the layered kernels when a port has a hole.
+    - Palace (order 2, annular lumped ports, 102 k / 113 k tets, within 0.008 of the first, coarser meshes; the hole 0.30 mm one had 37 k), max |dS| (linear) over 1-30 GHz and S21 phase at 30 GHz:
+      hole 0.30 mm: none 0.195, 12.4 deg -> 0.053, 3.5 deg (0.12 / 0.04 mm cells) -> 0.031, 1.7 deg (0.08 / 0.02 mm); hole 0.24 mm: 0.276, 17.6 deg -> 0.067, 4.5 deg -> 0.046, 2.7 deg. Finer cells change nothing more, so 2-3 deg are left between the solvers.
+    - Two board halves joined at their port holes (`network.connect`) against one model with the antipad: 0.17 -> 0.03 at 30 GHz (hole 0.3 mm), 0.06 (0.5 mm). Upside-down board within 1e-7; dense, H-matrix, FFT within 2e-4.
+    - Not modelled: what is behind the plane. Not in a shielding box.
 
 
 ## Validation baseline (keep these numbers when changing things)

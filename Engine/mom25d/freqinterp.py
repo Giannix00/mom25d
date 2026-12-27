@@ -62,8 +62,8 @@ class FreqInterp:
             pos = np.r_[pos, np.c_[[v.xy for v in geom.vias], zc]]
         for fr in getattr(m, "frills", []):  # antipad frill rings: via axis at the plane
             pos = np.r_[pos, [[*fr["xy"], solver.stack.level_z(fr["plane"])]] * fr["nr"]]
-        fr_ = getattr(m, "frills", [])
-        nu = (m.n_frills - sum(fr["nr"] for fr in fr_)) // len(fr_) if fr_ else 0
+        fr_ = [fr for fr in getattr(m, "frills", []) if "sides" not in fr]  # ports' holes have no uneven field
+        nu = (m.n_frills - sum(fr["nr"] for fr in m.frills)) // len(fr_) if fr_ else 0
         for fr in fr_ if nu else []:  # then the uneven fields, antipad by antipad
             pos = np.r_[pos, [[*fr["xy"], solver.stack.level_z(fr["plane"])]] * nu]
         self.pos = pos

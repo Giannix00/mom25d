@@ -1013,7 +1013,7 @@ class Solver:
         # one dielectric with copper on top: the original single-slab kernels
         self.box = getattr(mesh, "box", None)
         if self.box is not None:
-            if getattr(mesh, "n_ap", 0) or any(v.antipad for v in mesh.vias) or getattr(mesh, "n_walls", 0):
+            if getattr(mesh, "n_ap", 0) or any(v.has_antipad for v in getattr(mesh, "whole_vias", mesh.vias)) or getattr(mesh, "n_walls", 0):
                 raise NotImplementedError("shielding box with plane openings, antipads or thick metal")
             if method in ("hmatrix", "pfft"):
                 raise NotImplementedError("shielding box: dense solver only")
@@ -1023,7 +1023,8 @@ class Solver:
             self._box_reach = 1.05 + np.linalg.norm(v - np.roll(v, 1, axis=1), axis=-1).max() / min(a, b)
             if self._box_reach > 1.3:
                 raise ValueError("shielding box: mesh cells must be smaller than 1/4 of the box (max_cell)")
-        self.single = len(st.layers) == 1 and st.top == "air" and mesh.layer_names == ["top"]
+        self.single = len(st.layers) == 1 and st.top == "air" and mesh.layer_names == ["top"] \
+            and not any(v.port_hole for v in getattr(mesh, "whole_vias", mesh.vias))  # antipad.py needs the layered kernels
         self.zl = np.array([st.level_z(n) for n in mesh.layer_names])
         self.thick = {}  # thick metal: mesh layer index -> copper thickness [m]
         for li, lj in enumerate(getattr(mesh, "twin_layer", [])):
@@ -1113,7 +1114,8 @@ class Solver:
             return mesh, "quasi-static"
         if getattr(mesh, "barrel_split", 1) == 1:
             z = {**{n: st.level_z(n) for n in list(st.metals) + list(st.planes)}, "gnd": -1.0}
-            ports = {q["via"] for q in getattr(mesh.layout, "internal_ports", []) if q["kind"] == "via"}
+            iports = [q for q in getattr(mesh.layout, "internal_ports", []) if q["kind"] == "via"]
+            ports, holes = ({q["via"] for q in iports if bool(q.get("hole")) == h} for h in (False, True))
             ns = []
             for k, v in enumerate(mesh.vias):
                 lo, hi = sorted((z.get(v.top, 0.0), z.get(v.bottom, 0.0)))
@@ -1121,7 +1123,7 @@ class Solver:
                 if k in ports or any(v.antipad_at(p) is None for p in passed):
                     ns.append(1)
                 else:
-                    ns.append(cls.OPENING_FILAMENTS if passed else cls.AUTO_FILAMENTS)
+                    ns.append(cls.OPENING_FILAMENTS if passed or k in holes else cls.AUTO_FILAMENTS)
             if any(q > 1 for q in ns):
                 mesh.split_barrels(ns)
                 mesh.auto_split = True

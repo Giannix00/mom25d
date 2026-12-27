@@ -174,7 +174,8 @@ class UnevenField:
         self.fm, self.spec = fm, tuple(spec)
         self.shapes = shapes(spec)
         self.ns, self.n0 = len(self.shapes), int(fm.offset[-1])
-        self.n = self.ns * len(fm.frills)
+        self.frills = [fr for fr in fm.frills if "sides" not in fr]  # the holes of ports (last in fm.frills) have their TEM field only
+        self.n = self.ns * len(self.frills)
         holes = {}
         for fr in fm.frills:
             if (fr["a"], fr["b"]) not in holes:
@@ -194,8 +195,10 @@ class UnevenField:
         """Path and admittances of section s seen from the plate below (sd = 1) or above it; the same for every antipad."""
         key = (s, sd)
         if key not in self._sides:
+            from .antipad import section_greens
+
             fm = self.fm
-            sub = greens._sub.get(s) if hasattr(greens, "_sub") else None
+            sub = section_greens(greens, s)
             amin, bmax = min(fr["a"] for fr in fm.frills), max(fr["b"] for fr in fm.frills)
             kr, wk = fm._path(sub, eps, k0, min(400.0 / amin, max(h.kmax for h in self.hole)), bmax)
             sec = fm.stack.section_stack(s)
@@ -244,12 +247,12 @@ class UnevenField:
         """Adds the columns of C (nb + nv, nf) and the rows and columns of F (nf, nf)."""
         fm, k0 = self.fm, omega / C0
         self._sides, rings, self_done = {}, {}, {}
-        for k in range(len(fm.frills)):
+        for k in range(len(self.frills)):
             for sd, s, eps, t, far, plate in fm.sides[k]:
                 S = self._side(greens, s, sd, eps, t, far, k0)
                 kr, T1 = S["kr"], self._tf(S, k)
                 for l, fr2 in enumerate(fm.frills):
-                    if fr2["plane"] == fm.frills[k]["plane"]:
+                    if any(s2 == s and sd2 == sd for sd2, s2, *_ in fm.sides[l]):
                         ys, sg = S["y"], 1.0
                     elif far == "pec" and any(s2 == s and sd2 == -sd for sd2, s2, *_ in fm.sides[l]):
                         ys, sg = S["tr"], -1.0
@@ -260,7 +263,7 @@ class UnevenField:
                     if d > self.hole[k].b + self.hole[l].b + CUT * sum(t):
                         continue
                     ck = self.cols(k)
-                    key = (s, sd, sg, id(self.hole[k]), id(self.hole[l]), round(dx, 10), round(dy, 10))
+                    key = (s, sd, sg, id(self.hole[k]), id(self.hole[l]), fr2["nr"], round(dx, 10), round(dy, 10))
                     if key not in self_done:
                         th = float(np.arctan2(dy, dx))
                         KP = sg * 1j * omega * EPS0 * ys[1] * kr ** 2 * S["wk"]
@@ -272,14 +275,15 @@ class UnevenField:
                         B = self._couple(KP, self.P, T1, self.P, T2, J, th) + self._couple(KX, self.X, T1, self.X, T2, J, th)
                         R = None
                         if d > 0:  # rings of the other antipad
-                            rk = (id(self.hole[l]), s, sd)
+                            rk = (id(self.hole[l]), fr2["nr"], s, sd)
                             if rk not in rings:
                                 rings[rk] = np.asarray(fm.ring_spectra(kr, fm.nodes[l])) / (2 * np.pi)
                             ring = [(0, q, _trig(0, False)) for q in range(len(rings[rk]))]
                             R = self._couple(KP, self.P, T1, ring, {0: rings[rk]}, J, th)
                         self_done[key] = B, R
                     B, R = self_done[key]
-                    F[ck, self.cols(l)] += B
+                    if l < len(self.frills):
+                        F[ck, self.cols(l)] += B
                     if R is not None:
                         o = slice(fm.offset[l], fm.offset[l + 1])
                         F[ck, o] += R
@@ -296,7 +300,7 @@ class UnevenField:
         qp = quad_points(m.verts, TRI7_BARY)
         nr, nq = self.spec[1:]
         self.ends = np.zeros((2 * geom.nv, self.n0 + self.n), complex)
-        for k, fr in enumerate(fm.frills):
+        for k, fr in enumerate(self.frills):
             h, xy = self.hole[k], self.xy[k]
             for sd, s, eps, t, far, plate in fm.sides[k]:
                 S = self._sides[s, sd]
@@ -370,7 +374,7 @@ class UnevenField:
         out = self.ends.copy()
         nrq = self.spec[1] + self.spec[2]
         cache = {}
-        for k in range(len(fm.frills)):
+        for k in range(len(self.frills)):
             h = self.hole[k]
             for sd, s, _, _, _, plate in fm.sides[k]:
                 if s not in pieces or not pieces[s][1]:

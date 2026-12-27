@@ -222,6 +222,7 @@ class Via:
     bottom: str = "gnd"
     connect: tuple = ()
     antipad: float = None
+    port_hole: float = None  # diameter [m] of the hole of a port at its end (Layout.add_via_port)
 
     def __post_init__(self):
         self.xy = (float(self.xy[0]), float(self.xy[1]))
@@ -248,6 +249,8 @@ class Via:
     @property
     def has_antipad(self):
         """True if the via has a modelled hole in at least one plane."""
+        if self.port_hole:
+            return True
         return any(d is not None for d in self.antipad.values()) if isinstance(self.antipad, dict) else self.antipad is not None
 
 
@@ -439,13 +442,16 @@ class Layout:
         self.internal_ports.append(dict(kind="gap", name=name, z_ref=float(z_ref)))
         return g
 
-    def add_via_port(self, name, via, z_ref=50.0, at=None):
+    def add_via_port(self, name, via, z_ref=50.0, at=None, hole=None):
         """Internal port where a via meets a solid plane: a delta gap between
         the barrel and the plane, i.e. the via is fed through a hole in the
-        plane (a coax-like port seen from the layout side; the hole's own
-        capacitance is not modelled). `via`: index into Layout.vias, or the
-        Via. `at`: the via's end that is the port, "gnd" or a plane declared
-        with add_plane (above or below the via); None: the ground plane if
+        plane (a coax-like port seen from the layout side). `hole`: diameter
+        [m] of that hole; None: its capacitance to the barrel is left out
+        (0.2 mm barrel, 0.3 mm hole: about 24 fF). The field in the hole is a
+        coax's TEM wave; what is behind the plane is not modelled. `via`:
+        index into Layout.vias, or the Via. `at`: the via's end that is the
+        port, "gnd" or a plane declared with add_plane (above or below the
+        via); None: the ground plane if
         the via ends there, else its only end on a plane. Voltage barrel ->
         plane, port current flowing from the barrel into the plane. A top
         ground: declare it as a plane with a layer (e.g. air) on it, a
@@ -463,10 +469,15 @@ class Layout:
             at = "gnd" if "gnd" in ends else ends[0]
         elif at not in ends:
             raise ValueError(f"via port {name!r}: the via does not end on a plane {at!r} (its ends on planes: {ends})")
+        if hole is not None and hole <= v.drill:
+            raise ValueError(f"via port {name!r}: the hole must be larger than the via's drill")
         names = [q.name for q in self.lumped] + [q.name for q in self.ports] + [q["name"] for q in self.internal_ports]
         if name in names:
             raise ValueError(f"name {name!r} already used")
-        self.internal_ports.append(dict(kind="via", name=name, via=int(k), at=at, z_ref=float(z_ref)))
+        self.internal_ports.append(dict(kind="via", name=name, via=int(k), at=at, z_ref=float(z_ref), hole=hole))
+        if hole:
+            v.port_hole = float(hole)
+            self._touch()
         return k
 
     def add_box(self, x0, y0, x1, y1):
@@ -1079,7 +1090,7 @@ class Mesh:
 
     def _attach(self, v, li, barrel=None):
         """Triangles of layer li that take the current of via v. barrel (split_barrels): (barrel, axis, radius) of a filament;
-        in a barrel that passes an antipad it is its sector of a narrow band along the wall."""
+        in a barrel that passes an antipad or ends in a port's hole it is its sector of a narrow band along the wall."""
         on = self.tri_layer == li
         c = self.centroid
         x, y = v.xy
@@ -1108,14 +1119,14 @@ class Mesh:
         At an antipad the filaments share one frill of the barrel's radius: the barrel is one conductor, so they have the
         same voltage to the plane and only their total current must continue. There vias="auto" takes 8: the capacitance of the barrel
         to the planes is 1 % high with 4 and 0.2 % with 8 (decision 67). Their current enters the copper in a band along the barrel's
-        wall, each in its own sector. Not for via ports. Call it before making the Solver. n: one number, or one per via (1: not split).
+        wall, each in its own sector. Not for via ports without a hole. Call it before making the Solver. n: one number, or one per via (1: not split).
         which: bool per via, those to split (default all)."""
         ns = [int(n)] * len(self.vias) if np.ndim(n) == 0 else [int(q) for q in n]
         which = [q > 1 for q in ns] if which is None else list(which)
         if min((q for q, w in zip(ns, which) if w), default=n if np.ndim(n) == 0 else 3) < 3:
             raise ValueError("split_barrels needs at least 3 filaments")
-        if any(q["kind"] == "via" and which[q["via"]] for q in getattr(self.layout, "internal_ports", [])):
-            raise NotImplementedError("split_barrels: via ports")
+        if any(q["kind"] == "via" and which[q["via"]] and not q.get("hole") for q in getattr(self.layout, "internal_ports", [])):
+            raise NotImplementedError("split_barrels: via ports without a hole")
         if getattr(self, "barrel_split", 1) != 1:
             raise ValueError("barrels are already split")
         out, self.barrels = [], []
@@ -1156,13 +1167,23 @@ class Mesh:
         the vertical current (a segment between two planes has no charge at
         all). The rest of each pad is ordinary RWG copper, so the horizontal
         current reaches the via wall. A segment may cross planes (antipads);
-        its vertical current then runs through several stack sections."""
+        its vertical current then runs through several stack sections.
+
+        A via port with a hole: a frill node in the plane the via ends on,
+        with one side only (`sides`) and the field of a coax's TEM wave,
+        and a segment of no length from the node into the port, whose
+        unknown is the port current."""
+        holes = {}
+        for q in getattr(getattr(self, "layout", None), "internal_ports", []):
+            if q["kind"] == "via" and q.get("hole"):
+                holes.setdefault(q["via"], {})[q["at"]] = q
         rank = {n: i for i, n in enumerate(order)}
         rank["gnd"] = -1
         self.via_segments = []
         self.frills = []  # antipad frill nodes: one unknown each, after the via segments
         split = getattr(self, "barrels", None)  # split_barrels: (barrel, axis, radius) of every filament
         shared = {}  # (barrel, plane) -> its frill
+        port_seg = []
         n_fil = {} if split is None else dict(zip(*np.unique([g for g, _, _ in split], return_counts=True)))
         for k, (v, att) in enumerate(zip(self.vias, self.via_attach)):
             g, xy, rad = (k, v.xy, 0.5 * v.drill) if split is None else split[k]
@@ -1181,6 +1202,7 @@ class Mesh:
             conn = [n for n in order if lo < rank[n] < hi
                     and (n in att or n in v.connect or n in frill_at)]
             conn = [order[hi]] + sorted(conn, key=lambda n: -rank[n]) + [order[lo] if lo >= 0 else "gnd"]
+            first = len(self.via_segments)
             for a, b in zip(conn[:-1], conn[1:]):
                 if a in frill_at:  # the segment below a frill node
                     fr = shared[g, a]
@@ -1196,11 +1218,24 @@ class Mesh:
                     shared[g, b] = dict(via=k, plane=b, seg_up=k0 if whole else [k0],
                                         seg_low=None, a=rad, b=0.5 * v.antipad_at(b), xy=xy, nr=FRILL_RINGS)
                     self.frills.append(shared[g, b])
+            for n, q in holes.get(g, {}).items():
+                up = n == conn[-1]  # the via stands on the plane (else it hangs from it)
+                k0 = len(self.via_segments) - 1 if up else first
+                if (g, n) in shared:
+                    shared[g, n]["seg_up" if up else "seg_low"].append(k0)
+                    continue
+                port_seg.append((g, n, k, up, k0 if whole else [k0], rad, 0.5 * q["hole"], xy, q["name"]))
+                shared[g, n] = {"seg_up" if up else "seg_low": port_seg[-1][4]}
+        for g, n, k, up, own, rad, b, xy, name in port_seg:  # after all barrels
+            kp = len(self.via_segments)
+            self.via_segments.append(dict(via=k, top=n, bottom=n, top_tris=None, bottom_tris=None, port=name))
+            self.frills.append(dict(via=k, plane=n, seg_up=own if up else kp, seg_low=kp if up else own, a=rad, b=b, xy=xy,
+                                    nr=1, sides=(1,) if up else (-1,)))
         self.level_order = list(order)
         self.n_vias = len(self.via_segments)
         self.frill_uneven = FRILL_UNEVEN
         nu = 2 * FRILL_UNEVEN[0] * sum(FRILL_UNEVEN[1:]) if FRILL_UNEVEN else 0
-        self.n_frills = sum(fr["nr"] + nu for fr in self.frills)  # frill unknowns: all rings, then the uneven fields
+        self.n_frills = sum(fr["nr"] + (0 if "sides" in fr else nu) for fr in self.frills)  # frill unknowns: all rings, then the uneven fields
         self.via_tris = [g["top_tris"] for g in self.via_segments]
         self._count()
 
@@ -1314,6 +1349,13 @@ class Mesh:
                 b = getattr(self, "barrels", None)  # split_barrels: position of the port's via among the filaments
                 iv = ip["via"] if b is None else [g for g, _, _ in b].index(ip["via"])
                 at = ip.get("at", "gnd")
+                if ip.get("hole"):
+                    seg = [i for i, g in enumerate(self.via_segments) if g.get("port") == ip["name"]]
+                    if len(seg) != 1:
+                        raise ValueError(f"via port {ip['name']}: added after the mesh was made, mesh the layout again")
+                    fr = next(fr for fr in self.frills if seg[0] in (fr["seg_low"], fr["seg_up"]))
+                    out[self.n_basis + seg[0], k] = 1.0 if fr["seg_low"] == seg[0] else -1.0
+                    continue
                 seg = [(i, sg) for i, g in enumerate(self.via_segments) if g["via"] == iv
                        for e, sg in (("bottom", 1.0), ("top", -1.0)) if g[e] == at]
                 if len(seg) != 1:

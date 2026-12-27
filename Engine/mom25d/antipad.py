@@ -59,8 +59,10 @@ def ring_nodes(a, b, nr):
 
 
 def ring_weight(j, r, nodes):
-    """Radial basis function j (0: 1 for r < a, falling to 0 at nodes[1])."""
+    """Radial basis function j (0: 1 for r < a, falling to 0 at nodes[1]); nodes (a, b): one function, logarithmic between them."""
     r = np.asarray(r, float)
+    if len(nodes) == 2:  # the hole of a port: a coax's TEM wave
+        return np.clip(np.log(nodes[1] / np.maximum(r, nodes[0])) / np.log(nodes[1] / nodes[0]), 0, 1)
     rj, hi = nodes[j], nodes[j + 1]
     lo = nodes[j - 1] if j > 0 else 0.0
     up = (r - lo) / (rj - lo) if j > 0 else np.ones_like(r)
@@ -115,6 +117,15 @@ def ring_spectrum(j, k, nodes, bessel=None):
     all rings of one `nodes` on the same k (see _lin_piece)."""
     k = np.asarray(k, complex)
     out = np.zeros(k.shape, complex)
+    if len(nodes) == 2:  # ln(b / r) / ln(b / a) between a and b
+        a, b = nodes
+        low = np.abs(k) * b < 1e-3
+        out[low] = 0.5 * np.pi * (b * b - a * a)
+        real = ~low & (k.imag == 0)
+        out[real] = 2 * np.pi * (j0(k[real].real * a) - j0(k[real].real * b)) / k[real].real ** 2
+        cp = ~low & ~real
+        out[cp] = 2 * np.pi * (jv(0, k[cp] * a) - jv(0, k[cp] * b)) / k[cp] ** 2
+        return out / np.log(b / a)
     segs = [(nodes[j], nodes[j + 1], nodes[j + 1] / (nodes[j + 1] - nodes[j]),
              -1.0 / (nodes[j + 1] - nodes[j]))]  # falling edge: w = (hi - r)/(hi - rj)
     if j > 0:
@@ -194,7 +205,7 @@ class _SideTL:
 def _section_side(stack, plane, side):
     """(section index, layers from the plate outward, far termination,
     plate position in the section) above (side=+1) / below (-1) a plane."""
-    k = stack.planes[plane]
+    k = 0 if plane == "gnd" else stack.planes[plane]
     s = int(np.searchsorted(stack.bounds, k)) - (1 if side < 0 else 0)
     lo, hi = stack.bounds[s], stack.bounds[s + 1]
     lay = stack.layers[lo:hi]
@@ -203,6 +214,11 @@ def _section_side(stack, plane, side):
     if side > 0:
         return s, eps, t, ("pec" if stack.section_top_pec(s) else "air"), "bottom"
     return s, eps[::-1], t[::-1], "pec", "top"
+
+
+def section_greens(greens, s):
+    """LayeredGreens of section s, None without metal levels in it; a stack without inner planes is one section."""
+    return greens._sub.get(s) if hasattr(greens, "_sub") else greens
 
 
 class FrillModel:
@@ -227,7 +243,7 @@ class FrillModel:
     def _at(self, st):
         """The stack at the frequency going on, and what every antipad has on its two sides."""
         self.stack = st
-        self.sides = [[(sd, *_section_side(st, fr["plane"], sd)) for sd in (1, -1)] for fr in self.frills]
+        self.sides = [[(sd, *_section_side(st, fr["plane"], sd)) for sd in fr.get("sides", (1, -1))] for fr in self.frills]
 
     def _path(self, sub, eps, k0, extra_to, bmax):
         """Sommerfeld path (the section's LayeredGreens one if any), extended
@@ -286,7 +302,7 @@ class FrillModel:
             o, nr, nodes = self.offset[k], fr["nr"], self.nodes[k]
             xy = np.asarray(fr["xy"])
             for sd, s, eps, t, far, plate in self.sides[k]:
-                sub = greens._sub.get(s) if hasattr(greens, "_sub") else None
+                sub = section_greens(greens, s)
                 if (s, sd) not in cache:
                     kr, wk = self._path(sub, eps, k0, 400.0 / amin, bmax)
                     yin, ytr = _SideTL(eps, t, far, k0).admittances(kr)
@@ -301,7 +317,7 @@ class FrillModel:
                     o2, nr2 = self.offset[l2], fr2["nr"]
                     d = float(np.hypot(*(np.asarray(fr2["xy"]) - xy)))
                     J = jv(0, kr * d) if d > 0 else 1.0
-                    if fr2["plane"] == fr["plane"]:  # same plate, same side
+                    if any(s2 == s and sd2 == sd for sd2, s2, *_ in self.sides[l2]):  # same plate, same side
                         wt2 = spectra(l2)
                         F[o:o + nr, o2:o2 + nr2] += 1j * omega * ((wt * (wk * Ys * J * kr)) @ wt2.T) / (2 * np.pi)
                     elif far == "pec" and any(s2 == s and sd2 == -sd for sd2, s2, *_ in self.sides[l2]):
@@ -319,6 +335,8 @@ class FrillModel:
                     self._vertical(C, o, nr, nodes, fr, s, sd, omega, geom, m, st)
                 elif getattr(sol, "vias_full", False) and geom.via_spans is not None:
                     self._vertical_layers(C, o, nr, fr, s, sd, plate, omega, geom, sub, kr, wk, wt)
+            if len(self.sides[k]) == 1:  # a port's hole: its current is the segment without length on the other side
+                C[nb + (fr["seg_low"] if self.sides[k][0][0] > 0 else fr["seg_up"]), o] += self.sides[k][0][0]
         if self.uneven is not None:
             self._k0 = k0
             self.uneven.blocks(greens, omega, C, F)
@@ -451,7 +469,7 @@ class FrillModel:
         gown = np.stack([_gn(nn, kt, d, rr) for nn in n])  # (n, R)
         Gown = (wj * (ww * 2 * np.pi * rr)) @ gown.T  # (nr, n)
         Gring, own = None, None
-        if isinstance(fr["seg_up"], list):  # split barrel (Mesh.split_barrels): all its segments, whatever their span
+        if isinstance(fr["seg_up"], list) or isinstance(fr["seg_low"], list):  # split barrel (Mesh.split_barrels): all its segments, whatever their span
             own = {q for q, w in enumerate(geom.vias)
                    if abs(np.hypot(w.xy[0] - xy[0], w.xy[1] - xy[1]) - a) < 1e-6 * a}
         for mseg, (z0, z1) in enumerate(geom.via_spans):

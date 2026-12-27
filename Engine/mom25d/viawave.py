@@ -275,6 +275,7 @@ class ViaWave:
         # the edge of a hole of the barrel's own size (transition through one plane: |S11| 0.66 instead of 0.22 at 15 GHz)
         zp = [float(st.z[k]) for k in st.planes.values()]
         self.lin = self.on & ~np.array([any(a + 1e-9 < z < b - 1e-9 for z in zp) for a, b in geom.via_spans], bool)
+        self.lin &= np.array([b - a > 1e-12 for a, b in geom.via_spans], bool)  # the current of a port's hole has no length
         self.xy = np.array([v.xy for v in geom.vias], float).reshape(-1, 2)
         self.rad = np.array([0.5 * v.drill for v in geom.vias])
         # pieces per section: (segment, span index, coefficient of the global l on the local p, l)
@@ -402,6 +403,8 @@ class ViaWave:
     def frill_coupling(self, fm, greens):
         """Antipad frills and the linear functions (barrel charge next to a plane): (n_lin, nf), as C of
         antipad.FrillModel. Call after kernels() at the same frequency."""
+        from .antipad import section_greens
+
         k0, nv = greens.omega / C0, self.geom.nv
         Cl = np.zeros((nv, fm.nf), complex)
         bmax, amin = max(fr["b"] for fr in fm.frills), min(fr["a"] for fr in fm.frills)
@@ -412,7 +415,7 @@ class ViaWave:
                 if s not in self.pieces:
                     continue
                 if (s, sd) not in cache:
-                    sub = greens._sub.get(s) if hasattr(greens, "_sub") else None
+                    sub = section_greens(greens, s)
                     kr, wk = fm._path(sub, eps, k0, 400.0 / amin, bmax)
                     cache[s, sd] = (kr, wk, *fm.piece_current(self.secs[s], sub, kr, sd, plate))
                 kr, wk, pc, sp = cache[s, sd]

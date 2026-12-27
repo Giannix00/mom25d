@@ -109,7 +109,7 @@ def test_internal_ports_only():
     assert abs(S[1, 0]) > 0.7
 
 
-def between_grounds(ends, w=0.25 * mm, inner=()):
+def between_grounds(ends, w=0.25 * mm, inner=(), hole=None):
     """Line of 6 mm on "sig" with a via port at each end of it: [(x [mm], plane)]. A plane "TG" is above the line, "gnd" below."""
     lay = Layout()
     for p in {e for _, e in ends if e != "gnd"} | set(inner):
@@ -118,15 +118,16 @@ def between_grounds(ends, w=0.25 * mm, inner=()):
     for i, (x, e) in enumerate(ends):
         top, bottom = ("sig", e) if e == "gnd" else (e, "sig")
         k = lay.add_via(x * mm, 0, drill=0.2 * mm, pad=w, top=top, bottom=bottom, antipad=0.5 * mm if inner else None)
-        lay.add_via_port(f"V{i}", k)
+        lay.add_via_port(f"V{i}", k, hole=hole)
     return lay.mesh(0.25 * mm, 0.06 * mm)
 
 
 A, B, C, AIR = Dielectric(0.2 * mm, 3.66, 0.004), Dielectric(0.35 * mm, 3.0, 0.002), Dielectric(0.15 * mm, 3.4, 0.003), Dielectric(1 * mm, 1.0)
 
 
+@pytest.mark.parametrize("hole", [None, 0.3 * mm])
 @pytest.mark.parametrize("inner", [False, True])
-def test_via_port_at_a_top_plane(inner):
+def test_via_port_at_a_top_plane(inner, hole):
     """Ports in the plane above the line against the same board upside down, with its ports in the ground plane: without and with a
     further plane the vias pass through antipads."""
     f = np.array([1, 10, 30]) * GHz
@@ -137,7 +138,7 @@ def test_via_port_at_a_top_plane(inner):
         up = Stackup([A, B, AIR], {"sig": 1}, "air", planes={"TG": 2}, ground_loss=False)
         down = Stackup([B, A], {"sig": 1}, "pec", ground_loss=False)
     planes = ["L2"] if inner else []
-    S = [Solver(between_grounds([(-2.8, e), (2.8, e)], inner=planes), st, verbose=False).sweep(f, interp=None).S
+    S = [Solver(between_grounds([(-2.8, e), (2.8, e)], inner=planes, hole=hole), st, verbose=False).sweep(f, interp=None).S
          for e, st in (("TG", up), ("gnd", down))]
     np.testing.assert_allclose(S[0], S[1], atol=1e-7)
     assert abs(S[0][0, 1, 0]) > 0.95  # connected through at 1 GHz
@@ -160,6 +161,91 @@ def test_via_ports_in_both_grounds(method):
     np.testing.assert_allclose(terminate(S, 1, -np.ones(2)), ref, atol=1e-4)
 
 
+STACK = Stackup([A, B, AIR], {"sig": 1}, "air", planes={"TG": 2}, ground_loss=False)
+
+
+@pytest.mark.parametrize("hole, S11, S21", [
+    (0.30, (0.0527 - 0.0296j, -0.1019 - 0.3478j), (-0.7448 - 0.5733j, 0.3822 - 0.6516j)),
+    (0.24, (0.0634 - 0.0561j, -0.1617 - 0.3710j), (-0.7635 - 0.5456j, 0.3142 - 0.6644j))])
+def test_via_port_hole_against_palace(hole, S11, S21):
+    """Barrels of 0.2 mm in holes, one port in each ground, 10 and 30 GHz. Palace: lumped port across the annulus."""
+    s = Solver(between_grounds([(-2.8, "gnd"), (2.8, "TG")], hole=hole * mm), STACK, verbose=False)
+    assert len(s.mesh.vias) == 16  # a barrel in a hole is split like one in an antipad
+    S = s.sweep(np.array([10, 30]) * GHz, interp=None).S
+    assert reciprocal(S, 1e-6) and np.linalg.svd(S, compute_uv=False).max() < 1
+    assert np.abs(S[:, 0, 0] - S11).max() < 0.06 and np.abs(S[:, 1, 0] - S21).max() < 0.075  # without the hole 0.19 and more
+
+
+def test_via_port_hole_without_inner_planes():
+    """Holes in the only ground: one material under a cover upside down (closed section of one material), and a microstrip whose
+    substrate is one layer or two halves."""
+    S = []
+    for e, st in (("TG", Stackup([A, Dielectric(B.t, A.eps_r, A.tand), AIR], {"sig": 1}, "air", planes={"TG": 2}, ground_loss=False)),
+                  ("gnd", Stackup([Dielectric(B.t, A.eps_r, A.tand), A], {"sig": 1}, "pec", ground_loss=False))):
+        S.append(Solver(between_grounds([(-2.8, e), (2.8, e)], hole=0.3 * mm), st, verbose=False).sweep([30 * GHz], interp=None).S)
+    np.testing.assert_allclose(S[0], S[1], atol=1e-7)
+    S = []
+    for st in (Substrate(ER, H, 0.003), Stackup([Dielectric(H / 2, ER, 0.003)] * 2, {"top": 2})):
+        lay = Layout()
+        lay.add_rect(-3 * mm, -W / 2, 3 * mm, W / 2)
+        for n, x in (("a", -2.7), ("b", 2.7)):
+            lay.add_via_port(n, lay.add_via(x * mm, 0, 0.2 * mm, pad=0.3 * mm), hole=0.3 * mm)
+        S.append(Solver(lay.mesh(0.3 * mm, 0.06 * mm), st, verbose=False).sweep([30 * GHz], interp=None).S)
+    np.testing.assert_allclose(S[0], S[1], atol=2e-6)
+
+
+@pytest.mark.parametrize("method", ["hmatrix", "pfft"])
+def test_via_port_hole_compressed_solvers(method):
+    """Port holes next to antipads in the same plane and in others, dense against the compressed solvers; interpolated sweep."""
+    pytest.importorskip("numba")
+    st = Stackup([A, B, C, AIR], {"sig": 1, "out": 4}, "air", planes={"L2": 2, "TG": 3}, ground_loss=False)
+    lay = Layout().add_plane("TG").add_plane("L2")
+    lay.add_rect(-3 * mm, -0.125 * mm, 3 * mm, 0.125 * mm, layer="sig")
+    lay.add_rect(-0.125 * mm, -0.125 * mm, 2 * mm, 0.125 * mm, layer="out")
+    lay.add_via_port("I", lay.add_via(-2.8 * mm, 0, 0.2 * mm, pad=0.25 * mm, top="sig"), hole=0.3 * mm)
+    lay.add_via_port("O", lay.add_via(0.7 * mm, 0, 0.2 * mm, pad=0.25 * mm, top="TG", bottom="sig", antipad=0.5 * mm), hole=0.4 * mm)
+    lay.add_via(0, 0, 0.2 * mm, pad=0.25 * mm, top="out", bottom="sig", antipad=0.5 * mm)  # passes L2 and TG
+    m = lay.mesh(0.25 * mm, 0.06 * mm)
+    f = np.array([5, 20]) * GHz
+    d = Solver(m, st, verbose=False, method="dense")
+    ref = d.sweep(f, interp=None).S
+    assert reciprocal(ref, 1e-6) and len(d.mesh.frills) == 5
+    np.testing.assert_allclose(Solver(m, st, verbose=False, method=method).sweep(f, interp=None).S, ref, atol=2e-4)
+    if method == "pfft":
+        np.testing.assert_allclose(d.sweep(np.linspace(5, 20, 7) * GHz).S[[0, -1]], ref, atol=1e-4)
+
+
+def test_board_halves_joined_at_their_port_holes():
+    """A via through an antipad: one model, against the halves above and below the plane solved apart and joined at via ports."""
+    from mom25d.network import connect
+
+    f, hole = np.array([10, 30]) * GHz, 0.3 * mm
+
+    def solve(layers, st, vias, planes=("TG",)):
+        lay = Layout()
+        for p in planes:
+            lay.add_plane(p)
+        for name, x0, x1 in layers:
+            lay.add_rect(x0 * mm, -0.125 * mm, x1 * mm, 0.125 * mm, layer=name)
+        for name, x, top, bottom, h in vias:
+            v = lay.add_via(x * mm, 0, 0.2 * mm, pad=0.25 * mm, top=top, bottom=bottom, antipad=None if name else hole)
+            if name:
+                lay.add_via_port(name, v, hole=h)
+        return Solver(lay.mesh(0.15 * mm, 0.04 * mm), st, verbose=False).sweep(f, interp=None).S
+
+    low, up = ("sig", -3, 0.125), ("out", -0.125, 3)
+    ends = ("P1", -2.8, "sig", "gnd", None), ("P2", 2.8, "out", "TG", None)
+    one = solve([low, up], Stackup([A, B, C, AIR], {"sig": 1, "out": 3}, "air", planes={"TG": 2}, ground_loss=False),
+                [*ends, ("", 0, "out", "sig", None)])
+    err = {}
+    for h in (None, hole):
+        a = solve([low], STACK, [ends[0], ("J", 0, "TG", "sig", h)])
+        b = solve([up], Stackup([C, AIR], {"out": 1}, "air", ground_loss=False), [("J", 0, "out", "gnd", h), ("P2", 2.8, "out", "gnd", None)], ())
+        err[h] = np.abs(connect(a, b, [(1, 0)])[0] - one).max((1, 2))
+    assert err[hole][0] < 0.02 and err[hole][1] < 0.045  # without the holes 0.07 and 0.17
+    assert (err[None] > 3 * err[hole]).all()
+
+
 def test_via_port_ends():
     lay = Layout().add_plane("TG").add_plane("L2")
     lay.add_rect(-1 * mm, -1 * mm, 1 * mm, 1 * mm, layer="sig")
@@ -170,6 +256,8 @@ def test_via_port_ends():
     lay.add_via_port("B", 0, at="TG")
     lay.add_via_port("C", 1)
     assert [q["at"] for q in lay.internal_ports] == ["gnd", "TG", "TG"]
+    with pytest.raises(ValueError, match="larger than"):
+        lay.add_via_port("D", 1, hole=0.2 * mm)
     with pytest.raises(ValueError, match="two planes"):
         lay.add_via_port("D", 2)
     with pytest.raises(ValueError, match="does not end on"):

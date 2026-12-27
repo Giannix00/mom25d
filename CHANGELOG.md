@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **New: via ports at any solid plane** (decision 86), e.g. a top ground: `lay.add_via_port("OUT1", via)` for a via that ends on a plane declared with `add_plane`, `at=` if both ends are on planes. Before: the ground plane only.
+- **New: the hole of a via port** (decision 87): `lay.add_via_port("OUT1", via, hole=0.3e-3)` puts the capacitance between the barrel and the hole's edge in the model. Against Palace up to 30 GHz (0.2 mm barrel, 0.30 / 0.24 mm hole) the largest |dS| falls from 0.20 / 0.28 to 0.05 / 0.07 (linear), 0.03 / 0.05 with a finer mesh. Without `hole=` nothing changes.
 - **Results change: edge correction, line impedance 1-2 % lower** (decision 68), every model. The edges of the meshed copper and plane openings are moved outwards by 0.11 x their edge cell, which makes up for what the cells miss of
   the current and charge at an edge. Z0 against exact static values, with the next item: +1 to +7 % -> within 0.5 %, lines one cell wide included. Caged vias, |S11| (linear) minus Palace, 10-30 GHz, 1-10 planes: up to 0.023 -> up to 0.007.
   eps_eff rises by 0.1-0.35 %, so resonances come out about 0.1 % lower. Inner corners of bends, tees and steps move 3 times as far (decision 79): |S11| of a square bend on a coarse mesh, 30 GHz,
