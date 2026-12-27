@@ -21,8 +21,10 @@
 - **New: foil roughness and causal dispersion** (decision 78): `Stackup(roughness=2e-6)` (Rz [m], or radius and area ratio of Huray's spheres) and `Dielectric(t, eps_r, tand, f_ref=10e9)` (wideband Debye). Off by default.
 - **Many ports: up to 1.7 times faster** (12 ports, N 4596: 2.4 -> 1.35 s per frequency): the line fit handles all excitations of a port at once, same result.
 - **Fixed: iterative solver gave up too early** ("GMRES stopped at residual 4e-06 ... accepted", or "did not converge") when the last step had already overshot its own target; it now goes on to 1e-6.
+- **Results change below 1-2 GHz: ports at low frequency** (decision 82). S was wrong where the feed's fit window is only a few degrees long. Plain line, |S11| (linear) at 0.05 / 0.1 / 0.3 GHz: 0.155 / 0.078 / 0.025 -> below 0.001;
+  50 ohm in series, |S21| at 50 MHz 0.661 -> 0.667; behind a short (shunt via) no usable result below 0.5 GHz before. Costs one more solve per solver object if no frequency of the sweep (about 5 GHz) can give the line data.
 - **Fixed: FFT solver with vias outside the rectangle round all copper** (decision 81), for example stitching vias between two planes beside a line without a pour: S was off by up to 0.02 (linear) at 28 GHz. Dense and H-matrix were right.
-- **New warning "feed not described by one line wave"** (decision 80): the misfit of a port's line wave is above 3 %, so its S-parameters are doubtful (S21 and S12 differ). The error "feed line too short or mesh too coarse" says which
+- **New warning "feed not described by one line wave"** (decision 80): the misfit of a port's line wave is above 2.5 %, so its S-parameters are doubtful (S21 and S12 differ). The error "feed line too short or mesh too coarse" says which
   `max_cell` or feed length would do.
 - **New warning "feeds side by side"** for parallel feeds closer than 8 line heights that are not given as `pairs=`: their coupling is not taken off, so crosstalk comes out 3-10 dB too high.
 - **`add_thickness(..., t=)`** (decision 68): with the copper thickness given, the correction also covers the side walls (C was 1-8 % too low).

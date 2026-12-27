@@ -1173,12 +1173,21 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       Square bend, 0.5 mm line, edge cells 0.1 mm, |S11| error at 10 / 20 / 30 GHz (linear), triangles: -0.005 -0.011 -0.016 uncorrected, -0.003 -0.007 -0.010 decision 68, 0.002 0.004 0.005 now. Step 0.3 / 1.0 mm, |dS11| at 30 GHz: 0.024 / 0.019 / 0.006.
       45 deg bend: small either way.
     - The end of a line one long cell wide moved by 0.11 x the cell length (0.33 mm cell on a 0.15 mm line: 37 um). The cell height is now capped at the length of the straight edge (17 um).
-80. **sweep() warns when one wave does not describe a feed** (2026-12-27; `Solver._check_ports`, `FIT_WARN = 0.03`, tests `test_port_checks.py`). Relative misfit of the wave fit, worst frequency per port. On 29 random boards it separates cleanly:
-    above 0.03 |Sij - Sji| at 50 ohm was 0.04-0.17, below it at most 0.024. Seen on lines between two planes in mixed dielectrics at 28 GHz (they leak into the plate mode, alpha about 95 Np/m). `S` itself is made reciprocal in magnitude by the
-    choice of Z0, so look at the phase of S21 / S12 or at `renormalize(50)`. "Feed line too short" now names the `max_cell` or the feed length that would do.
+80. **sweep() warns when one wave does not describe a feed** (2026-12-27; `Solver._check_ports`, `FIT_WARN = 0.025`, tests `test_port_checks.py`). Misfit of current and voltage / Z0 on the feed relative to the waves on it, worst frequency per port. On 25 random boards
+    it separates well: above 0.025 |Sij - Sji| at 50 ohm was 0.04-0.17, below it at most 0.024. `fit_residual` is no good for this: it is relative to the voltage alone, 0.2-0.5 behind a short at 0.3 GHz. Seen on lines between two planes in
+    mixed dielectrics at 28 GHz (they leak into the plate mode, alpha about 95 Np/m). `S` itself is made reciprocal in magnitude by the choice of Z0, so look at the phase of S21 / S12 or at `renormalize(50)`. "Feed line too short" now names the
+    `max_cell` or the feed length that would do.
 81. **FFT solver: vias beside all copper** (2026-12-27; `PFFTOperator._grid_setup`, test `test_vias_beside_all_copper`). The grid covered the copper only. A full-wave via outside the rectangle round it (plane to ground, no pad, no pour) wrote its
     charge to nodes beyond the grid's edge, i.e. somewhere else on it: |dS| to the dense solver 0.0016 / 0.013 / 0.021 at 9 / 20 / 28 GHz on a line pair through one plane with two stitching vias 0.95 mm away; now 5e-4 at 28 GHz. In the code
     since decision 52. The grid and `rho_max` now include the vias. Found by solving 40 random boards with all three solvers (`dense`, `pfft`, `hmatrix`): do that after any change to one of them.
+82. **Ports at low frequency** (2026-12-27; `Solver._steady_lines`, `_carry_line`, `LINE_WINDOW`, `_wave_residual(joint=)`, test `test_low_frequency`). S was wrong wherever the fit window of a feed is electrically short, below 1-2 GHz for the usual 5-7 mm feeds:
+    - Cause 1: the wave amplitudes came from the currents alone. Over a window of a few degrees they hardly change, and the difference of the two waves is lost in the noise. Plain 0.55 mm line, |S11| at 0.05 / 0.1 / 0.3 / 1.2 GHz: 0.155 / 0.078 / 0.025 / 0.003, now
+      0.0007 / 0.0007 / 0.0009 / 0.002; 50 ohm in series, |S21| 0.661 at 50 MHz, now 0.6668 (exact 0.6667). Now the voltages count too (weight 0.3) where the window is short. In longer windows still the currents alone: the voltage is off by 0.1-0.5 %.
+    - Cause 2: behind a short or an open every standing wave looks alike, so gamma and Z0 cannot be told apart. Line with a shunt via, 0.3 GHz: Z0 154 instead of 51 ohm, mutual inductance 0.16 instead of 0.030 nH; at 50-100 MHz nan (lossless) or 0. Now the line data
+      come from where the window is about 0.5 rad long: a frequency of the sweep, or one more solve (about 5 GHz), kept in `_line_refs`. L and C per metre as there, copper loss with the surface impedance, dielectric loss angle constant.
+    - Windows of 0.12-0.25 rad blend from new to old; above 0.25 rad nothing changes. Inductance of the shorted line now flat to 0.1 GHz (3 % up at 0.1, 13-16 % at 0.05 GHz: 0.02 ohm).
+    - Only |Z0| and the attenuation are carried down: the phase of Z0 of a leaking feed gave |S| 1.06 at 0.5 GHz. References need a misfit below 0.005.
+    - The |dS| of up to 7e-3 between the dense and FFT solvers at 0.1 GHz (decision 74) was this.
 
 ## Validation baseline (keep these numbers when changing things)
 

@@ -735,13 +735,17 @@ def _wave_groups(s_list, I_list, V_list):
     return groups, *(sum(np.sum(np.abs(g[q]) ** 2) for g in groups) for q in (1, 2))
 
 
-def _wave_residual(g, data, v_weight=VOLTAGE_WEIGHT, z0=None):
-    """[(A, B), ...], Z0 and squared relative residual of the samples (_wave_groups) for a given gamma (and Z0: None fits it)."""
+def _wave_residual(g, data, v_weight=VOLTAGE_WEIGHT, z0=None, joint=0.0):
+    """[(A, B), ...], Z0 and squared relative residual of the samples (_wave_groups) for a given gamma (and Z0: None fits it).
+    A, B from the currents, or with joint > 0 from the voltages / Z0 too, with that weight."""
     groups, Inrm, Vnrm = data
     coefs, res, W = [None] * sum(len(q[3]) for q in groups), 0.0, []
     for s, I, V, num in groups:
         M = np.stack([np.exp(g * s), np.exp(-g * s)], 1)
-        c = np.linalg.lstsq(M, I, rcond=None)[0]
+        if joint:
+            c = np.linalg.lstsq(np.r_[M, joint * M * [1, -1]], np.r_[I, joint * V / z0], rcond=None)[0]
+        else:
+            c = np.linalg.lstsq(M, I, rcond=None)[0]
         res += np.sum(np.abs(M @ c - I) ** 2) / Inrm
         W.append((M @ (c * [[1], [-1]]), V))
         for j, k in enumerate(num):
@@ -1071,6 +1075,7 @@ class Solver:
         self.method = method
         self._hop = None
         self._adaptive = False  # in an adaptive sweep
+        self._steady, self._misfit, self._line_refs = False, {}, None  # frequency -> misfit of the line wave per port; line data for _steady_lines
         self._box_plan = None  # BoxInterp of the adaptive sweep going on
         self._gap_c = None  # capacitance of the box ports' gaps, on first use
         self.z0_fixed = None if z0 is None else np.asarray(z0, float)
@@ -1352,7 +1357,8 @@ class Solver:
         return np.stack(cols, 1)
 
     OPEN = 1e12  # ohm: an unloaded lumped gap
-    FIT_WARN = 0.03  # relative misfit of the wave fit on a feed above which sweep() warns
+    FIT_WARN = 0.025  # sweep() warns above this misfit of a feed's line wave, relative to the waves on it
+    LINE_WINDOW = (0.12, 0.25)  # rad: fit windows electrically shorter than this get their line data from a higher frequency
     FFT_N = 3000  # "auto": FFT solver above this many unknowns if few couplings are near ...
     FFT_NEAR = 0.06  # ... at most this share of the triangle pairs at FFT_N, growing with the unknowns (12 % at 6000)
     HMATRIX_N = 7000  # ... FFT or H-matrix solver above this many in any case
@@ -1640,6 +1646,7 @@ class Solver:
                 left = np.unique(freqs[~done_mask])
                 self._operator().near_interp.plan = () if self._adaptive else left if left.size >= 8 else None
         box = self._box_plan or (self._plan_box(freqs[~done_mask]) if self.box is not None and not exact_box else None)
+        self._steady = samples is not None  # port data kept: line data of short fit windows can be replaced afterwards
         t_start = time.time()
         n_new = 0
         for fi, f in enumerate(freqs):
@@ -1698,23 +1705,107 @@ class Solver:
                 os.replace(tmp, checkpoint)
         out = SweepResult(freqs, S, zr, gam, zl, res, [p.name for p in self.ports] + [ip["name"] for ip in self.iports],
                           cur if keep_currents else None, waves, None if samples is None else (samples, gap_currents), pairs=list(self.pairs))
+        if npt and self._steady and self._line_refs != "off":
+            out = self._steady_lines(out)
         out = self.smooth_ports(out) if smooth_ports and nf >= 6 and npt else out
-        return out if self._adaptive else self._check_ports(out)
+        return out if self._adaptive or self._line_refs == "off" else self._check_ports(out)
+
+    def _window(self, p, gamma):
+        """Electrical length (rad) of port p's fit window."""
+        return abs(gamma.imag) * (self.pm[p].s[-1] - self.pm[p].s[0])
+
+    def _short_window(self, p, gamma):
+        """1 where the fit window is too short electrically for a single frequency, 0 where it is long enough, smooth between."""
+        lo, hi = self.LINE_WINDOW
+        x = np.clip((hi - self._window(p, gamma)) / (hi - lo), 0, 1)
+        return x * x * (3 - 2 * x)
+
+    def _steady_lines(self, r):
+        """SweepResult r with the line data of electrically short fit windows taken from a higher frequency (decision 82).
+
+        Behind a short or an open all standing waves look alike at low frequency: the samples then give gamma Z0 or gamma / Z0 but
+        not both, and S from the currents alone is wrong. Series impedance and shunt admittance per metre of a line vary slowly, so
+        they are taken where the window is about 0.5 rad long (a frequency of the sweep, or one more solve, kept for later sweeps)."""
+        from dataclasses import replace
+
+        lines = list(self._port_lines())
+        need = [[self._short_window(m[0], est(f)) for m, est, _ in lines] for f in r.freqs]
+        if not np.any(need):
+            return r
+        samples, gap = r.samples
+        refs = self._line_refs or {}
+        for k, (members, est, _) in enumerate(lines):
+            if k in refs or not np.any(np.array(need)[:, k]):
+                continue
+            p = members[0]
+            win = np.array([self._window(p, r.gamma[i, p]) for i in range(len(r.freqs))])
+            miss = np.array([self._misfit.get(f, np.ones(p + 1))[p] for f in r.freqs])
+            ok = np.nonzero((win > 0.35) & (win < 0.8) & (miss < 0.005))[0]
+            if ok.size:
+                i = ok[np.abs(win[ok] - 0.5).argmin()]
+                refs[k] = (r.freqs[i], r.gamma[i, p], r.z0_line[i, p])
+        if any(k not in refs and np.any(np.array(need)[:, k]) for k in range(len(lines))):
+            state, self._line_refs, verbose, self.verbose = self._line_refs, "off", self.verbose, False
+            try:
+                for k, (members, est, _) in enumerate(lines):
+                    if k in refs or not np.any(np.array(need)[:, k]):
+                        continue
+                    f0 = 0.5 / self._window(members[0], est(1e9)) * 1e9
+                    q = self.sweep([f0], interp=None, values=self.values)
+                    for j, (mem, _, _) in enumerate(lines):
+                        if j == k or 0.35 < self._window(mem[0], q.gamma[0, mem[0]]) < 0.8:
+                            refs.setdefault(j, (f0, q.gamma[0, mem[0]], q.z0_line[0, mem[0]]))
+            finally:
+                self._line_refs, self.verbose = state, verbose
+        self._line_refs = refs
+        out = replace(r, **{q: getattr(r, q).copy() for q in ("S", "z0", "gamma", "z0_line", "fit_residual", "waves")})
+        for i, f in enumerate(r.freqs):
+            if not np.any(need[i]):
+                continue
+            ln = []
+            for k, (members, _, _) in enumerate(lines):
+                p, w = members[0], need[i][k]
+                g, z = r.gamma[i, p], r.z0_line[i, p]
+                if w:
+                    g1, z1 = self._carry_line(f, *refs[k], self.ports[p])
+                    g, z = w * g1 + (1 - w) * g, w * z1 + (1 - w) * z
+                ln.append((g, z))
+            out.S[i], out.z0[i], out.gamma[i], out.z0_line[i], out.fit_residual[i], out.waves[i] = self._extract(
+                f, [(I[i], V[i]) for I, V in samples], gap[i], ln)
+        return out
+
+    def _carry_line(self, f, f0, gamma, z0, port):
+        """gamma, Z0 at f of a line known at f0: inductance and capacitance per metre as there, loss of the copper as its surface
+        impedance, dielectric loss angle constant. Only |Z0| and the attenuation are taken from f0, not the phase of Z0, which a
+        leaking or badly fitted feed gets wrong."""
+        w, w0, z, beta = 2 * np.pi * f, 2 * np.pi * f0, abs(z0), abs(gamma.imag)
+        if self.lossless:
+            return 1j * beta * f / f0, z + 0j
+        a, b = self.stack.surface_impedance(f), self.stack.surface_impedance(f0)
+        # split the attenuation: dielectric first, the rest to the copper, but no more than twice the loss of a uniform current
+        tand = max((getattr(d, "tand", 0.0) or 0.0 for d in getattr(self.stack, "layers", [self.stack])), default=0.0)
+        ad = min(max(gamma.real, 0.0), 0.5 * beta * tand)
+        R = min(2 * z * max(gamma.real - ad, 0.0), 4 * np.real(b) / port.width) if b else 0.0
+        X = R * np.imag(b) / np.real(b) if R else 0.0
+        Z = 1j * w * (beta * z - X) / w0 + (R / np.real(b) * a if R else 0.0)
+        Y = (2 * ad / z + 1j * beta / z) * w / w0
+        g = np.sqrt(Z * Y)
+        g = g if g.imag > 0 else -g
+        return g, Z / g
 
     def _check_ports(self, r):
         """Warn where a feed carries more than the one wave that its S-parameters assume (decision 80). Returns r."""
         npt = len(self.ports)
         if not npt or not len(r.freqs):
             return r
-        res = r.fit_residual[:, :npt]
+        res = np.array([self._misfit.get(f, np.zeros(npt)) for f in r.freqs])
         bad = [p for p in range(npt) if res[:, p].max() > self.FIT_WARN]
         if bad:
             at = [f"{r.port_names[p]} ({res[:, p].max():.2f} at {r.freqs[res[:, p].argmax()] / 1e9:.3g} GHz)" for p in bad]
-            err = np.abs(r.S - r.S.swapaxes(1, 2))[:, bad].max()
-            warnings.warn(f"feed not described by one line wave: port {', '.join(at[:4])}{' ...' if len(at) > 4 else ''}, relative misfit of current "
-                          f"and voltage along the feed (linear); |Sij - Sji| up to {err:.2f} there. The feed radiates into parallel plates or a "
-                          "surface wave, runs beside other copper or a second feed, or its fit window starts too close to a discontinuity. "
-                          "Longer feed or `margin`, fence vias, Solver(pairs=), or fewer GHz.", stacklevel=3)
+            warnings.warn(f"feed not described by one line wave: port {', '.join(at[:4])}{' ...' if len(at) > 4 else ''}, misfit of current and "
+                          "voltage along the feed relative to its waves (linear); S-parameters off by about as much or more. The feed radiates "
+                          "into parallel plates or a surface wave, runs beside other copper or a second feed, or its fit window starts too close "
+                          "to a discontinuity. Longer feed or `margin`, fence vias, Solver(pairs=), or fewer GHz.", stacklevel=3)
         return r
 
     def _adaptive_sweep(self, freqs, tol, start, max_points, keep_currents, values, checkpoint, wait_memory, interp="auto"):
@@ -1849,21 +1940,32 @@ class Solver:
         zi = np.array([ip["z_ref"] for ip in self.iports], float)
         gam, zl, zr, res = np.zeros(n, complex), np.zeros(n, complex), np.zeros(n), np.zeros(n)
         Acoef, Bcoef = np.zeros((2, n, n), complex)
+        miss = np.zeros(npt)
         for k, (members, est, bnd) in enumerate(self._port_lines()):
             keys = [(p, e) for p in members for e in range(n)]
             s_list = [self.pm[p].s for p, _ in keys]
             I_list, V_list = ([samples[p][q][:, e] for p, e in keys] for q in (0, 1))
-            if lines is None:
+            if lines is None and self._steady and self._short_window(members[0], est(f)) == 1:  # not to be found here: _steady_lines
+                gm = est(f)
+                coefs, z0, r = _wave_residual(gm, _wave_groups(s_list, I_list, V_list), self.v_weight)
+                z0 = z0 if z0.real > 0 else 50.0 + 0j
+            elif lines is None:
                 gm, z0, coefs, r = fit_waves(s_list, I_list, V_list, est(f), lossless=self.lossless, bounds=bnd,
                                              v_weight=self.v_weight)
             else:
                 gm, z0 = lines[k]
-                coefs, _, r = _wave_residual(gm, _wave_groups(s_list, I_list, V_list), self.v_weight, z0)
+                coefs, _, r = _wave_residual(gm, _wave_groups(s_list, I_list, V_list), self.v_weight, z0,
+                                             0.3 * self._short_window(members[0], gm) if self.v_weight else 0.0)
                 r = np.sqrt(r)
             for (p, e), (a, bb) in zip(keys, coefs):
                 Acoef[p, e], Bcoef[p, e] = a, bb
             for p in members:
                 gam[p], zl[p], res[p] = gm, z0, r
+                M = np.exp(np.outer(self.pm[p].s, [gm, -gm]))
+                AB, (I, V) = np.array([Acoef[p], Bcoef[p]]), samples[p]
+                miss[p] = np.sqrt((np.sum(np.abs(M @ AB - I) ** 2) + np.sum(np.abs((M * [1, -1]) @ AB - V / z0) ** 2))
+                                  / max(np.sum(np.abs(I) ** 2) + np.sum(np.abs(V / z0) ** 2), 1e-300))
+        self._misfit[f] = miss
         if ni:  # internal ports: V = Vs - z_ref I, power waves a = Vs / 2 sqrt(z), b = (V - z I) / 2 sqrt(z)
             Vs = np.zeros((ni, n))
             Vs[:, npt:] = np.eye(ni)

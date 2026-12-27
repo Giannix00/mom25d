@@ -40,3 +40,32 @@ def test_feed_that_leaks_gives_a_warning():
         s.sweep([3e9], interp=None)
     with pytest.warns(UserWarning, match="one line wave: port 1 .*GHz"):
         s.sweep([3e9, 28e9], interp=None)
+
+
+@pytest.mark.parametrize("sigma", [None, 5.8e7])
+def test_low_frequency(sigma):
+    """Fit windows of a few degrees (decision 82). 50 ohm in series: |S11| 1/3 and |S21| 2/3 down to 50 MHz (before: 0.348 / 0.661 at
+    50 MHz). A line with a shunt via: mutual inductance constant (before: 5 x too large at 0.3 GHz, no solution below)."""
+    import numpy as np
+
+    st = Stackup([Dielectric(0.254 * mm, 3.66, 0.003 if sigma else 0.0)], {"top": 1}, sigma=sigma)
+    f, w = np.array([0.05e9, 0.3e9, 1e9, 3e9]), 0.55
+
+    def solve(short):
+        lay = Layout()
+        for s in (-1, 1):
+            lay.add_rect(min(s * 2, s * 0.1) * mm, -w / 2 * mm, max(s * 2, s * 0.1) * mm, w / 2 * mm)
+            lay.add_port("1" if s < 0 else "2", (s * 2 * mm, 0), "-x" if s < 0 else "+x", w * mm, 6 * mm)
+        if short:
+            lay.add_rect(-0.1 * mm, -w / 2 * mm, 0.1 * mm, w / 2 * mm)
+            lay.add_via(0, 0, 0.3 * mm, 0.5 * mm)
+        else:
+            lay.add_lumped("R", (-0.1 * mm, 0), (0.1 * mm, 0), w * mm, 50.0)
+        r = Solver(lay.mesh(0.3 * mm, 0.06 * mm, kind="tri"), st, verbose=False, tand_floor=0).sweep(f, interp=None)
+        return r.renormalize(50)
+    S = np.abs(solve(False))
+    assert S[:3, 0, 0] == pytest.approx(1 / 3, abs=1.5e-3) and S[:3, 1, 0] == pytest.approx(2 / 3, abs=2e-3)
+    S = solve(True)
+    Z = 50 * np.array([(np.eye(2) + x) @ np.linalg.inv(np.eye(2) - x) for x in S])
+    L = Z.imag / (2 * np.pi * f[:, None, None]) * 1e9  # nH
+    assert L[:3, 1, 0] == pytest.approx(L[3, 1, 0], rel=0.05) and L[1:3, 0, 0] == pytest.approx(L[3, 0, 0], rel=0.03)
