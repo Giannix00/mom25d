@@ -70,19 +70,6 @@ def _trig(m, sine, deriv=False):
     return a * np.array([1j * m, -1j * m]) if deriv else a
 
 
-def _angle(m1, c1, m2, c2, kr, d, theta):
-    """A(k) = j^m1 (-j)^m2 Int c1 c2 exp(-j k d cos(alpha - theta)) d alpha."""
-    out = 0.0
-    for s, a in zip((1, -1), c1):
-        for t, b in zip((1, -1), c2):
-            n = s * m1 + t * m2
-            if d == 0:
-                out = out + (2 * np.pi * a * b if n == 0 else 0.0)
-            else:
-                out = out + 2 * np.pi * a * b * (-1j) ** n * np.exp(1j * n * theta) * _bessel(n, kr * d)
-    return 1j ** m1 * (-1j) ** m2 * out
-
-
 def _bessel(n, x):
     """J_n for any integer n; j0 / j1 and the recurrence for real x (jv is about ten times slower)."""
     x = np.asarray(x)
@@ -101,6 +88,28 @@ def _bessel(n, x):
         p, q = q, 2 * i / y * q - p
     q[lo] = jv(n, x[lo])
     return q
+
+
+def _bessels(nmax, x):
+    """[J_0 .. J_nmax](x), by one recurrence for real x."""
+    x = np.asarray(x)
+    if np.iscomplexobj(x):
+        if np.any(x.imag):
+            real = x.imag == 0
+            out = np.empty((nmax + 1, x.size), complex)
+            out[:, real] = _bessels(nmax, x.real[real])
+            out[:, ~real] = [jv(n, x[~real]) for n in range(nmax + 1)]
+            return out
+        x = x.real
+    out = np.empty((max(nmax, 1) + 1, x.size))
+    out[0], out[1] = j0(x), j1(x)
+    y = np.where(x < 2 * nmax, 1.0, x)
+    for n in range(2, nmax + 1):
+        out[n] = 2 * (n - 1) / y * out[n - 1] - out[n - 2]
+    lo = x < 2 * nmax
+    for n in range(2, nmax + 1):
+        out[n, lo] = jv(n, x[lo])
+    return out[: nmax + 1]
 
 
 class Hole:
@@ -194,7 +203,7 @@ class UnevenField:
 
                 tl = _SideTL(eps, t, far, k0)
                 tr = tl.admittances(kr, "h")[1], tl.admittances(kr, "e")[1]
-            self._sides[key] = dict(sec=sec, sub=sub, kr=kr, wk=wk * kr, y=(yh, ye), tr=tr, T={})
+            self._sides[key] = dict(sec=sec, sub=sub, kr=kr, wk=wk * kr, y=(yh, ye), tr=tr, T={}, J={})
         return self._sides[key]
 
     def _tf(self, S, k):
@@ -202,6 +211,31 @@ class UnevenField:
         if id(h) not in S["T"]:
             S["T"][id(h)] = {m: h.transforms(m, S["kr"]) for m in self.ms}
         return S["T"][id(h)]
+
+    @staticmethod
+    def _couple(K, A1, T1, A2, T2, J, theta):
+        """Sum over the path of K(k) f_i(k) g_j(k) A_ij(k) for the functions A1 (radial transforms T1) of one antipad and A2 (T2)
+        of another in the direction theta, with the angular integral
+        A = j^m1 (-j)^m2 Int c1 c2 exp(-j k d cos(alpha - theta)) d alpha, a sum of Bessel functions of the orders +-m1 +-m2.
+        J: J_0, J_1 .. of k d, or [1.0] for the antipad itself. Functions (m, row of the transforms, _trig) or None."""
+        out = np.zeros((len(A1), len(A2)), complex)
+        for m1 in {p[0] for p in A1 if p}:
+            i = [n for n, p in enumerate(A1) if p and p[0] == m1]
+            f, c1 = T1[m1][[A1[n][1] for n in i]] * K, np.array([A1[n][2] for n in i])
+            for m2 in {q[0] for q in A2 if q}:
+                j = [n for n, q in enumerate(A2) if q and q[0] == m2]
+                g, c2 = T2[m2][[A2[n][1] for n in j]].T, np.array([A2[n][2] for n in j])
+                sums = {}
+                for s, a in zip((1, -1), c1.T):
+                    for t, b in zip((1, -1), c2.T):
+                        n = s * m1 + t * m2
+                        if abs(n) >= len(J):  # the antipad itself: only n = 0 is left of the integral
+                            continue
+                        if abs(n) not in sums:
+                            sums[abs(n)] = (f * J[abs(n)]) @ g
+                        w = 2 * np.pi * 1j ** m1 * (-1j) ** m2 * (-1j) ** n * np.exp(1j * n * theta) * ((-1) ** n if n < 0 else 1)
+                        out[np.ix_(i, j)] += w * np.outer(a, b) * sums[abs(n)]
+        return out
 
     def blocks(self, greens, omega, C, F):
         """Adds the columns of C (nb + nv, nf) and the rows and columns of F (nf, nf)."""
@@ -229,26 +263,17 @@ class UnevenField:
                         KP = sg * 1j * omega * EPS0 * ys[1] * kr ** 2 * S["wk"]
                         KX = sg / (1j * omega * MU0) * ys[0] * kr ** 2 * S["wk"]
                         T2 = self._tf(S, l)
-                        B = np.zeros((self.ns, self.ns), complex)
-                        for K, A1 in ((KP, self.P), (KX, self.X)):
-                            for i, p in enumerate(A1):
-                                for j, q in enumerate(A1):
-                                    if p is None or q is None:
-                                        continue
-                                    if d == 0:
-                                        ang = _angle(p[0], p[2], q[0], q[2], kr, 0, 0) if p[0] == q[0] else 0.0
-                                        if abs(ang) < 1e-14:
-                                            continue
-                                    else:
-                                        ang = _angle(p[0], p[2], q[0], q[2], kr, d, th)
-                                    B[i, j] += (K * ang * T1[p[0]][p[1]] * T2[q[0]][q[1]]).sum()
+                        J = S["J"].get(round(d, 10)) if d > 0 else [1.0]
+                        if J is None:
+                            J = S["J"][round(d, 10)] = _bessels(2 * self.spec[0], kr * d)
+                        B = self._couple(KP, self.P, T1, self.P, T2, J, th) + self._couple(KX, self.X, T1, self.X, T2, J, th)
                         R = None
                         if d > 0:  # rings of the other antipad
                             rk = (id(self.hole[l]), s, sd)
                             if rk not in rings:
-                                rings[rk] = fm.ring_spectra(kr, fm.nodes[l]) / (2 * np.pi)
-                            R = np.array([[(KP * _angle(p[0], p[2], 0, _trig(0, False), kr, d, th) * T1[p[0]][p[1]] * w).sum()
-                                           for w in rings[rk]] for p in self.P])
+                                rings[rk] = np.asarray(fm.ring_spectra(kr, fm.nodes[l])) / (2 * np.pi)
+                            ring = [(0, q, _trig(0, False)) for q in range(len(rings[rk]))]
+                            R = self._couple(KP, self.P, T1, ring, {0: rings[rk]}, J, th)
                         self_done[key] = B, R
                     B, R = self_done[key]
                     F[ck, self.cols(l)] += B

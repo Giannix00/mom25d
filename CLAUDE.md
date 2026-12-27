@@ -1125,6 +1125,9 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 69. **Port voltage: the mean over the cells across the line** (2026-12-27; `PortModel`, test `test_port_voltage_is_the_mean_over_the_cells`). It was sampled at 0.1 and 0.3 of the width from the middle. The solution keeps the mean
     potential of every triangle constant over the copper, not the potential itself, which is higher in the middle of a cell: Z0 too high by 3 % for one or two cells across (uniform strip: 1.587 against 1.5 in the logarithm), 1 % for four,
     0.1 % for wide lines. Now 3 Gauss points in every cell. Points between two cuts serve both: 684 instead of 592 points for the notch filter, same time per frequency. S renormalised to 50 ohm shifts with Z0; propagation constants do not change.
+70. **Coupling between antipads: matrix products** (2026-12-27; `UnevenField._couple`, `_bessels`, test `test_coupling_of_two_antipads_vs_quadrature`). Each of the 400 pairs of shapes of two openings worked out its own 4 Bessel functions along
+    the path; now the 5 orders are worked out once per distance and the sums over the path are matrix products. Same result to 1e-15. It had been 90 % of the time of every model with several signal vias near each other: two vias through
+    two planes, N 2323, 10 and 30 GHz, whole run: 175 -> 15 s; the antipad blocks alone 82 -> 4 s per frequency. One via through several planes gains little (openings on one axis need no Bessel functions).
 
 ## Validation baseline (keep these numbers when changing things)
 

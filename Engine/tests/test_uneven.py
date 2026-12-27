@@ -118,6 +118,34 @@ def test_against_meshed_openings(monkeypatch):
     assert np.all(np.abs(Cm - Cu).max(0) < 0.07 * np.abs(Cu).max(0))
 
 
+@pytest.mark.parametrize("d", [0.0, 0.9])
+def test_coupling_of_two_antipads_vs_quadrature(d):
+    """UnevenField._couple (a few Bessel functions, matrix products) against the angular integral done numerically, on a path with
+    a complex part; also with the axisymmetric rings of the other antipad."""
+    from mom25d.uneven import UnevenField, _bessels, _trig
+
+    rng, spec, th = np.random.default_rng(1), (2, 1, 2), 0.7
+    k = np.concatenate([np.linspace(0.01, 6, 30) + 0.3j, np.linspace(6, 60, 80) + 0j])
+    A = [(m, j, _trig(m, sn, j == 0)) for m in (1, 2) for sn in (False, True) for j in range(3)] + [None]
+    T1, T2 = ({m: rng.normal(size=(3, k.size)) + 1j * rng.normal(size=(3, k.size)) for m in (1, 2)} for _ in range(2))
+    ring, T2r = [(0, q, _trig(0, False)) for q in range(2)], {0: rng.normal(size=(2, k.size))}
+    J = _bessels(2 * spec[0], k * d) if d else [1.0]
+    al = 2 * np.pi * np.arange(400) / 400
+    c = lambda p: p[2] @ np.exp(1j * p[0] * np.outer([1, -1], al))
+    e = np.exp(-1j * np.outer(k, d * np.cos(al - th)))
+    for B, T in ((A, T2), (ring, T2r)):
+        got = UnevenField._couple(1 / k, A, T1, B, T, J, th)
+        for i, p in enumerate(A):
+            for j, q in enumerate(B):
+                ref = 0.0
+                if p and q:
+                    ang = 1j ** p[0] * (-1j) ** q[0] * (e * c(p) * c(q)).mean(1) * 2 * np.pi
+                    ref = (ang / k * T1[p[0]][p[1]] * T[q[0]][q[1]]).sum()
+                assert got[i, j] == pytest.approx(ref, abs=1e-8)
+        if not d:
+            break
+
+
 def caged(planes, f):
     """L1 line -> 0.3 mm via through `planes` 1.2 mm openings, six cage vias -> line on the bottom level."""
     n = planes + 1

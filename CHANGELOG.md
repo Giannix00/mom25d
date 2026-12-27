@@ -6,6 +6,7 @@
   the current and charge at an edge. Z0 against exact static values, with the next item: +1 to +7 % -> within 0.5 %, lines one cell wide included. Caged vias, |S11| (linear) minus Palace, 10-30 GHz, 1-10 planes: up to 0.023 -> up to 0.007.
   eps_eff rises by 0.1-0.35 %, so resonances come out about 0.1 % lower. Same unknowns and run time. As before: `lay.mesh(..., edge_growth=0)`; use that when the copper already carries hand-made edge offsets.
 - **Results change: port voltage of narrow lines** (decision 69): Z0 came out 3 % too high for a line one or two cells wide, 1 % for four cells, 0.1 % for wide lines, because the voltage was read near the middle of the cells.
+- **Models with several vias through antipads: up to 10 times faster** (decision 70), same result. Two signal vias through two planes, N 2323: 88 -> 7 s per frequency.
 - **`add_thickness(..., t=)`** (decision 68): with the copper thickness given, the correction also covers the side walls (C was 1-8 % too low).
 - **Results change: vias through antipads** (decision 67), every via with `antipad=` and the default `vias="auto"`. The barrel now has 8 filaments, so its current may vary round the via; the current enters the pad
   along the wall of the barrel, for which `kind="tri"` meshes get a ring of triangles there; the magnetic field of the via current is included at openings next to open or mixed layers; the ring functions are closer
