@@ -95,7 +95,7 @@ def test_layouts(board):
     for s in board.sections():
         lay, mesh = pl.build(s)
         assert mesh.n_unknowns > 200
-        assert mesh.edge_growth == 0  # the copper already carries stack.edge_delta, fitted on meshes without the edge correction
+        assert mesh.edge_growth == 0.11  # stack.edge_delta stands for the copper thickness only (decision 85)
         with warnings.catch_warnings():
             warnings.simplefilter("error")  # every bridge has an open slot: the voltage is spread (decision 55)
             assert np.all(np.abs(mesh.lumped_vectors()).max(0) > 0)
@@ -176,6 +176,28 @@ def test_results_of_different_gap_sources_do_not_mix(board, tmp_path):
         for L in Ls:
             np.savez(tmp_path / f"ref_{pr.tag(key)}_L{L}.npz", S=[DE.a2s(DE.tline(z0, gam, L))], z0=np.full((1, 2), 50.0), **kw)
         good, bad = ("delta", MO.GAP_SOURCE) if tag == "old" else (MO.GAP_SOURCE, "delta")
-        assert pr.box_for(key, good)[1] < 1e-6
+        assert pr.box_for(key, good, 0.0)[1] < 1e-6
         with pytest.raises(ValueError, match="delete the older"):
-            pr.box_for(key, bad)
+            pr.box_for(key, bad, 0.0)
+
+
+@pytest.mark.skipif(not available(), reason="mom25d not importable")
+def test_results_of_different_edge_corrections_do_not_mix(board, tmp_path):
+    """Files without edge_growth were meshed as drawn (decision 85); neither their feed nor their references serve newer sections."""
+    from mom25d.rfpcb import models as MO
+    pr = MO.Project(board.cfg)
+    pr.out, key, gam, z0 = tmp_path, ("pad", W, G, 0.0), 5 + 900j, 48.0
+    feed = tmp_path / f"ref_feed_w{W:.3f}_g{G:.3f}.npz"
+
+    def store(feed_kw, ref_kw):
+        np.savez(feed, gamma=[[gam]], zline=[[z0]], **feed_kw)
+        for L in pr.cfg["ref_lengths"]:
+            np.savez(tmp_path / f"ref_{pr.tag(key)}_L{L}.npz", S=[DE.a2s(DE.tline(z0, gam, L))], z0=np.full((1, 2), 50.0), gap_source=MO.GAP_SOURCE, **ref_kw)
+    new = {"edge_growth": 0.11}
+    store(new, new)
+    assert pr.box_for(key)[1] < 1e-6
+    for a, b in (({}, new), (new, {}), ({}, {})):
+        store(a, b)
+        with pytest.raises(ValueError, match="edge_growth=0,"):
+            pr.box_for(key)
+    assert pr.box_for(key, growth=0.0)[1] < 1e-6

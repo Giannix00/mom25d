@@ -1123,7 +1123,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Thick metal: the side walls carry no charge, which is worth 0.10-0.12 x t per edge (exact bars against two sheets, w 0.15-0.4, h 0.1-0.25, t 0.018-0.07 mm, single and pairs; C 0.3-8 % low). `add_thickness(t=)` adds that; the layout does
       not know t by itself. 0.36 x 0.035 mm bar, exact 80.64 ohm: 83.22 -> 81.77 without t, 80.95 with it.
     - Not moved: feeds along their direction, copper on a box wall; at most a quarter of the gap to other copper. Tests that need the drawn area or put given fields on a mesh use `edge_growth=0`.
-    - Copper that already carries an edge offset fitted on mom25d lines (`EDGE_DELTA` in scripts) holds the mesh's share too: mesh it with `edge_growth=0`, or Z0 comes out 1-2 % low. `mom25d.rfpcb` does so whenever `stack.edge_delta` is not 0 (default 0.018 mm), so its results stay.
+    - Copper with a fitted edge offset (`EDGE_DELTA` in scripts): see decision 85.
     - Transition of `test_planes.py`, stitched, 11.5 GHz: |S21| 0.970 -> 0.960 on the coarse grid (openEMS 0.979), 0.978 with 0.2 / 0.02 mm cells: errors that cancelled before.
 69. **Port voltage: the mean over the cells across the line** (2026-12-27; `PortModel`, test `test_port_voltage_is_the_mean_over_the_cells`). It was sampled at 0.1 and 0.3 of the width from the middle. The solution keeps the mean
     potential of every triangle constant over the copper, not the potential itself, which is higher in the middle of a cell: Z0 too high by 3 % for one or two cells across (uniform strip: 1.587 against 1.5 in the logarithm), 1 % for four,
@@ -1198,6 +1198,12 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Still filled at every frequency: open top (cuts, not only poles), inner planes / antipads, quasi-static vias, `f_ref`. There `sweep(adaptive=1e-3)` solves 13-16 of 49 points, |dS| up to 2e-4.
 84. **Interpolated sweeps: anchors closer together at the low end** (2026-12-27; `FreqInterp.setup`, test `test_interpolated_sweep_from_low_frequency`). The phase factor exp(j k R) keeps the charges of a current loop from cancelling exactly in the interpolated matrix; between the first two
     anchors omega is small and that shows. One more anchor at 0.3 of the first step, two (0.12, 0.4) if the sweep starts below a tenth of a step, none if it starts above one step. |dS| to exact fills, 100 ohm in a 6 mm line, start at 0.05 / 0.5 / 2 GHz: 9.5e-4 / 4.9e-4 / 1.1e-4 -> 6e-5 / 4e-5 / 2e-5. One or two more fills (6 -> 7-8).
+85. **Fitted edge offsets and the edge correction** (2026-12-27; `rfpcb` option `model.edge_growth`, test `test_layouts`). A thin sheet standing in for thick copper gets its edges pushed out by a fitted offset. What the offset holds depends on the fit:
+    - 2-D solver, thick line against sheet (`rfpcb.circuit.qs2d`; `stack.edge_delta` 0.018 mm for 35 um copper is one): the thickness only. The mesh's own error comes on top, so the edge correction stays on. GCPW on a thin laminate, thick plated copper,
+      edge cells 0.04 mm, 5 GHz, Z0 against the thick line in 2-D: +0.7 % (`edge_growth=0`: +2.0 %).
+    - Lines solved with mom25d as drawn (before decision 68): the mesh's share too. `edge_growth=0`, or a new fit. The port voltage changed as well (decision 69), so the line's Z0 is not what it was fitted to: a GCPW with two sheets and 0.10 mm edge cells
+      now reads 2.5 % below the fitted value. Better: no offset and `add_thickness(t=)`: within 0.2 % of the 2-D solver.
+    - `rfpcb` meshed with `edge_growth=0` in the first version of decision 68, on the wrong assumption that its offset was of the second kind. Results (.npz) keep their `edge_growth`; error boxes and sections with different ones are refused.
 
 ## Validation baseline (keep these numbers when changing things)
 

@@ -42,6 +42,8 @@ DEFAULTS = {
         "pad_depth": 0.30, "pad_side": 0.10, "pad_via": 0.152,
         "feed_length": 5.0, "fence_pitch": 0.40, "fence_drill": 0.152, "fence_pad": 0.305,
         "edge_cell": 0.03, "max_cell": 0.20,
+        "edge_growth": 0.11,         # the mesh's edge correction (Layout.mesh). 0 only if stack.edge_delta was fitted on lines solved with
+                                     # mom25d; one from a 2-D solver, thick line against sheet (the default 0.018, 35 um copper), holds the thickness only
         "plane": None,               # e.g. {"name": "L2", "ap_max": 0.15, "ap_edge": 0.04}: inner plane, DXF voids open;
                                      # also "void_margin" (0.05 mm past each gap) and "part_port_void" (0.30 mm past a
                                      # drawn gap port's line) for the reference lines' voids; validated: openings along

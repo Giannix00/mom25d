@@ -43,8 +43,6 @@ class Stack:
         self.thin = st["thin"]
         self.cover_eps = st["cover_eps"]
         self.edge_delta = st["edge_delta"] if self.thin else 0.0
-        # offsets are fitted on lines meshed as drawn, so they hold the mesh's share too: Layout.mesh's edge correction not on top
-        self.mesh_options = {"edge_growth": 0} if self.edge_delta else {}
         self.tand_min = st["tand_min"]
         self.vias = data.get("vias", [])
         self.plane = (cfg.m.get("plane") or {}).get("name")

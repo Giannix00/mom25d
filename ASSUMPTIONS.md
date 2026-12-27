@@ -13,7 +13,7 @@ another solver: a difference may be one of these, not an error. Things that fail
   plane at its top face; D33); the top is air (open) or a PEC cover.
 - **Copper is a zero-thickness sheet** unless `add_thickness` is used (two sheets + side walls, D30). With a sheet,
   the thickness enters only through the surface impedance; a thin-sheet edge offset (e.g. `EDGE_DELTA`) may be used
-  (worked out with `edge_growth=0`: not with both) to give the sheet line the thick line's Z0 — that is a fit, not physics.
+  (fitted in a 2-D solver, thick line against sheet; one fitted on mom25d lines needs the same `edge_growth`, D85) to give the sheet line the thick line's Z0 — that is a fit, not physics.
 - **Planar layout**: copper lies on discrete metal levels; vertical current flows only in vias and thick-metal walls.
 - **Materials**: homogeneous, isotropic layers; eps_r and tan d constant, or with `Dielectric(f_ref=)` wideband Debye through the values
   at f_ref; copper conductivity sigma, smooth unless `Stackup(roughness=)` is given (Huray, D78).

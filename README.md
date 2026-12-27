@@ -624,8 +624,8 @@ edge_cell, kind=...)`:
     cell. Cells cannot follow the current and charge that pile up at an edge,
     which makes Z0 1-2 % too high with typical cells and 4 % on a line one or
     two cells wide; with it Z0 is within 0.5 % of exact static values. `edge_growth=0` meshes the copper as
-    drawn. Do not combine
-    it with hand-made edge offsets.
+    drawn: use it with edge offsets that were fitted on lines solved with mom25d,
+    not with those from a 2-D solver.
   - Copper is snapped to 0.05·`edge_cell` to remove CAD slivers; a check
     refuses hanging nodes, overlapping triangles, filled clearances and
     missing copper. `mesh.quality()`

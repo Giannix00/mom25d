@@ -29,6 +29,11 @@ def gap_source(d):
     return str(d["gap_source"]) if "gap_source" in d.files else "delta"
 
 
+def edge_growth(d):
+    """Edge correction of the mesh of a stored result (.npz); files without it are from before decision 85, meshed as drawn."""
+    return float(d["edge_growth"]) if "edge_growth" in d.files else 0.0
+
+
 class Project:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -162,7 +167,7 @@ class Project:
     # ---------------------------------------------------------------- solving
     def mesh(self, lay):
         M = self.cfg.m
-        return lay.mesh(M["max_cell"] * 1e-3, edge_cell=M["edge_cell"] * 1e-3, kind="tri", **self.b.stack.mesh_options)
+        return lay.mesh(M["max_cell"] * 1e-3, edge_cell=M["edge_cell"] * 1e-3, kind="tri", edge_growth=M["edge_growth"])
 
     def run(self, name, lay, freqs=None, method="dense", keep=False, lossless=False):
         m = mom25d()
@@ -177,7 +182,7 @@ class Project:
             self.F if freqs is None else freqs, keep_currents=keep, interp=None)
         extra = dict(x=np.asarray(r.currents), waves=np.asarray(r.waves)) if keep else {}
         np.savez(p, f=r.freqs, S=r.S, z0=r.z0, gamma=r.gamma, zline=r.z0_line, ports=np.array(r.port_names), gap_source=GAP_SOURCE,
-                 N=mesh.n_unknowns, seconds=time.time() - t0, **extra)
+                 edge_growth=mesh.edge_growth, N=mesh.n_unknowns, seconds=time.time() - t0, **extra)
         print(f"PROGRESS-ITEM {name} {time.time() - t0:.0f} s", flush=True)
         return p
 
@@ -203,16 +208,20 @@ class Project:
             r = sol.sweep(np.array([f]), keep_currents=keep, interp=None)
             extra = dict(x=np.asarray(r.currents[0]), waves=np.asarray(r.waves[0])) if keep else {}
             np.savez(p, f=r.freqs, S=r.S, z0=r.z0, ports=np.array(r.port_names), N=mesh.n_unknowns, gap_source=GAP_SOURCE,
-                     seconds=time.time() - t1, **extra)
+                     edge_growth=mesh.edge_growth, seconds=time.time() - t1, **extra)
             print(f"{f / 1e9:.2f} GHz: {time.time() - t1:.0f} s", flush=True)
             print(f"PROGRESS {i}/{len(freqs)}", flush=True)
 
     # ---------------------------------------------------------------- post
-    def box_for(self, key, source=GAP_SOURCE):
+    def box_for(self, key, source=GAP_SOURCE, growth=None):
         """Error boxes of a port type on the run grid (from its references), max fit residual, median line Z0. source:
-        gap-port source of the result to de-embed; the references must have been solved with the same one."""
+        gap-port source of the result to de-embed, growth: its edge correction (None: the board's); the references must have
+        been solved with the same ones."""
+        growth = self.cfg.m["edge_growth"] if growth is None else growth
         w, g = key[1], key[2]
-        fd = np.load(self.out / f"ref_feed_w{w:.3f}_g{g:.3f}.npz")
+        p = self.out / f"ref_feed_w{w:.3f}_g{g:.3f}.npz"
+        fd = np.load(p)
+        self._same_edges(p, fd, growth)
         gam, zl = fd["gamma"][:, 0], np.real(fd["zline"][:, 0])
         Ms = {}
         for L in self.cfg["ref_lengths"]:
@@ -221,9 +230,16 @@ class Project:
             if gap_source(d) != source:
                 raise ValueError(f"{p.name} was solved with gap ports of source={gap_source(d)!r}, the result to de-embed with "
                                  f"{source!r} (the default changed, decision 55): delete the older .npz files and rerun them")
+            self._same_edges(p, d, growth)
             Ms[L] = DE.s2a(DE.renorm(d["S"], d["z0"]))
         Xs, r = DE.box_from_refs(Ms, gam, zl)
         return Xs, r, float(np.median(zl))
+
+    @staticmethod
+    def _same_edges(p, d, growth):
+        if abs(edge_growth(d) - growth) > 1e-9:
+            raise ValueError(f"{p.name} was meshed with edge_growth={edge_growth(d):g}, the result to de-embed with {growth:g} (the "
+                             "default changed, decision 85): delete the older .npz files and rerun them, or set model.edge_growth")
 
     def deembedded(self, sec, npz):
         """De-embedded S (nf, n, n) of a section / group / complete model file."""
@@ -232,7 +248,7 @@ class Project:
         order = [p[0] for p in sec["ports"]]
         S = DE.renorm(d["S"], d["z0"])[:, [nm.index(q) for q in order]][:, :, [nm.index(q) for q in order]]
         keys = [self.port_key(sec, i) for i in range(len(order))]
-        boxes = {k: self.box_for(k, gap_source(d)) for k in set(keys) if k}
+        boxes = {k: self.box_for(k, gap_source(d), edge_growth(d)) for k in set(keys) if k}
         fi = [int(np.argmin(abs(self.F - f))) for f in d["f"]]
         I2 = np.eye(2, dtype=complex)
         return d["f"], np.array([DE.deembed_nport(S[i], [boxes[k][0][fi[i]] if k else I2 for k in keys])
