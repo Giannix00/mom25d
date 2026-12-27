@@ -100,3 +100,16 @@ def test_adaptive_sweep_with_pairs(coupled):
     r, full = s.sweep(f, adaptive=True), s.sweep(f, interp=None, smooth_ports=True)
     assert r.solved.sum() < 25 and r.pairs == [(0, 2), (1, 3)]
     assert np.abs(r.renormalize(50) - full.renormalize(50)).max() < 0.01
+
+
+def test_warns_of_feeds_side_by_side():
+    """Coupled feeds without pairs= give a warning; paired or distant ones do not."""
+    import warnings
+
+    m = pair_line(0.15 * mm)
+    with pytest.warns(UserWarning, match="feeds side by side: 1 / 3"):
+        Solver(m, SUB, verbose=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Solver(m, SUB, verbose=False, pairs=[("1", "3"), ("2", "4")])
+        Solver(pair_line(9 * H), SUB, verbose=False)

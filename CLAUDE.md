@@ -1128,6 +1128,9 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 70. **Coupling between antipads: matrix products** (2026-12-27; `UnevenField._couple`, `_bessels`, test `test_coupling_of_two_antipads_vs_quadrature`). Each of the 400 pairs of shapes of two openings worked out its own 4 Bessel functions along
     the path; now the 5 orders are worked out once per distance and the sums over the path are matrix products. Same result to 1e-15. It had been 90 % of the time of every model with several signal vias near each other: two vias through
     two planes, N 2323, 10 and 30 GHz, whole run: 175 -> 15 s; the antipad blocks alone 82 -> 4 s per frequency. One via through several planes gains little (openings on one axis need no Bessel functions).
+71. **Warning for coupled feeds without `pairs=`** (2026-12-27; `Solver.FEED_GAP`, test `test_warns_of_feeds_side_by_side`). Two vias side by side (pitch 0.7 mm, through two planes) had norm(S) 1.010 and a reciprocity error of 0.020 at 10 GHz:
+    not the vias but the feeds. With `pairs` 0.9999 and 0.0006. The coupling along the feeds stays in S without `pairs`: |S41| twice too high for 8 mm feeds on both sides of 6 mm of line, even 7 line heights apart; at 12 heights the
+    error is 0.011 at 15 GHz. What is left with `pairs` at 30 GHz (norm 1.004, reciprocity 0.006) is also there on straight lines: waves from the open ends and the gaps of the feeds.
 
 ## Validation baseline (keep these numbers when changing things)
 

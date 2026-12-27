@@ -1133,6 +1133,8 @@ class Solver:
 
         return "pfft" if near_share(mesh) <= cls.AUTO_NEAR else "hmatrix"
 
+    FEED_GAP = 8.0  # parallel feeds closer than this many line heights: warning
+
     def _pair_ports(self, pairs):
         """self.pairs from port names or indices; the ports of a pair form a differential (first port) and a common group."""
         names = [p.name for p in self.ports]
@@ -1153,6 +1155,21 @@ class Solver:
             self.groups.setdefault((key[p], pitch, "diff"), []).append(p)
             self.groups.setdefault((key[p], pitch, "comm"), []).append(q)
         self.groups = {k: v for k, v in self.groups.items() if v}
+        paired = {frozenset(pq) for pq in self.pairs}
+        close = []
+        for p, a in enumerate(self.ports):
+            for q, b in enumerate(self.ports[:p]):
+                if a.layer != b.layer or a.ground is not None or b.ground is not None or frozenset((p, q)) in paired or a.u @ b.u < 0.99:
+                    continue
+                s, t = a.local(np.asarray(b.ref))  # does b run beside a?
+                gap, both = abs(t) - 0.5 * (a.width + b.width), min(a.length, s + b.length) - max(0.0, s)
+                h = self.stack.return_line(a.layer)[0] if self.above[p] else self.stack.level_h(a.layer)
+                if gap < self.FEED_GAP * h and both > a.width:
+                    close.append(f"{b.name} / {a.name} ({gap * 1e3:.3g} mm apart, {gap / h:.1f} x the height of the line)")
+        if close:
+            warnings.warn(f"feeds side by side: {', '.join(close[:4])}{' ...' if len(close) > 4 else ''}. Their coupling is taken for part of the "
+                          "layout: crosstalk 3-10 dB too high, S not exactly passive. Give symmetric feeds as Solver(pairs=[(port, port)]) "
+                          "and read single-ended S from renormalize(50); otherwise spread the feeds apart.")
 
     def _modes(self, IV):
         """Port samples [(I, V), ...] with those of each pair replaced by its differential and common mode."""
