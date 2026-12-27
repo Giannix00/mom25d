@@ -1128,7 +1128,7 @@ class Solver:
         if cls.FFT_N < n <= cls.HMATRIX_N and _fast.ENABLED and not getattr(mesh, "n_ap", 0):
             from .pfft import near_share
 
-            if near_share(mesh) <= cls.FFT_NEAR:
+            if near_share(mesh) <= cls.FFT_NEAR * n / cls.FFT_N:
                 return "pfft"
         if n <= cls.HMATRIX_N and 3 * 16 * n * n <= 0.6 * _available_memory():
             return "dense"
@@ -1349,8 +1349,8 @@ class Solver:
         return np.stack(cols, 1)
 
     OPEN = 1e12  # ohm: an unloaded lumped gap
-    FFT_N = 3000  # "auto": FFT solver above this many unknowns if few couplings are near (FFT_NEAR of the triangle pairs) ...
-    FFT_NEAR = 0.06
+    FFT_N = 3000  # "auto": FFT solver above this many unknowns if few couplings are near ...
+    FFT_NEAR = 0.06  # ... at most this share of the triangle pairs at FFT_N, growing with the unknowns (12 % at 6000)
     HMATRIX_N = 7000  # ... FFT or H-matrix solver above this many in any case
     AUTO_NEAR = 0.15  # "auto": H-matrix instead of FFT when more than this share of the triangle pairs is near for the FFT
 
