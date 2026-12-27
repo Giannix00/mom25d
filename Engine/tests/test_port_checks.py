@@ -69,3 +69,19 @@ def test_low_frequency(sigma):
     Z = 50 * np.array([(np.eye(2) + x) @ np.linalg.inv(np.eye(2) - x) for x in S])
     L = Z.imag / (2 * np.pi * f[:, None, None]) * 1e9  # nH
     assert L[:3, 1, 0] == pytest.approx(L[3, 1, 0], rel=0.05) and L[1:3, 0, 0] == pytest.approx(L[3, 0, 0], rel=0.03)
+
+
+def test_low_frequency_against_an_internal_port():
+    """A lossy line with a port in a via: S between the feeds and the via port is reciprocal and passive down to 50 MHz (before: 0.007 off,
+    S33 0.39 instead of 1/3). The feeds' waves are fitted, the via port's are not, so this checks Z0 of the feeds with its phase."""
+    import numpy as np
+
+    st = Stackup([Dielectric(0.3 * mm, 3.74, 0.004)], {"top": 1}, sigma=5.8e7)
+    lay, w = Layout(), 0.37
+    lay.add_rect(-1.8 * mm, -w / 2 * mm, 1.8 * mm, w / 2 * mm)
+    lay.add_port("1", (-1.8 * mm, 0), "-x", w * mm, 5 * mm)
+    lay.add_port("2", (1.8 * mm, 0), "+x", w * mm, 5 * mm)
+    lay.add_via_port("V", lay.add_via(0, 0, 0.2 * mm, 0.3 * mm))
+    S = Solver(lay.mesh(0.25 * mm, 0.08 * mm, kind="tri"), st, verbose=False).sweep([0.05e9, 0.2e9], interp=None).renormalize(50)
+    assert np.abs(S - S.swapaxes(1, 2)).max() < 5e-4 and np.linalg.norm(S, 2, (1, 2)).max() < 1.0005
+    assert np.abs(S[:, 2, 2]) == pytest.approx(1 / 3, abs=2e-3)

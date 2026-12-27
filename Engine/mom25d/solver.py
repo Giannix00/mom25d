@@ -1965,6 +1965,10 @@ class Solver:
                 AB, (I, V) = np.array([Acoef[p], Bcoef[p]]), samples[p]
                 miss[p] = np.sqrt((np.sum(np.abs(M @ AB - I) ** 2) + np.sum(np.abs((M * [1, -1]) @ AB - V / z0) ** 2))
                                   / max(np.sum(np.abs(I) ** 2) + np.sum(np.abs(V / z0) ** 2), 1e-300))
+                w = self._short_window(p, gm) if lines is not None and self.v_weight else 0.0
+                if w:  # waves for the real |Z0|: at low frequency the phase of Z0 counts (R comparable to omega L)
+                    A, B, c = Acoef[p].copy(), Bcoef[p].copy(), np.exp(1j * w * np.angle(z0))
+                    Acoef[p], Bcoef[p] = 0.5 * (A + B + c * (A - B)), 0.5 * (A + B - c * (A - B))
         self._misfit[f] = miss
         if ni:  # internal ports: V = Vs - z_ref I, power waves a = Vs / 2 sqrt(z), b = (V - z I) / 2 sqrt(z)
             Vs = np.zeros((ni, n))

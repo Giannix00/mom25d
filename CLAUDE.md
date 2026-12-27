@@ -1186,6 +1186,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Cause 2: behind a short or an open every standing wave looks alike, so gamma and Z0 cannot be told apart. Line with a shunt via, 0.3 GHz: Z0 154 instead of 51 ohm, mutual inductance 0.16 instead of 0.030 nH; at 50-100 MHz nan (lossless) or 0. Now the line data
       come from where the window is about 0.5 rad long: a frequency of the sweep, or one more solve (about 5 GHz), kept in `_line_refs`. L and C per metre as there, copper loss with the surface impedance, dielectric loss angle constant.
     - Windows of 0.12-0.25 rad blend from new to old; above 0.25 rad nothing changes. Inductance of the shorted line now flat to 0.1 GHz (3 % up at 0.1, 13-16 % at 0.05 GHz: 0.02 ohm).
+    - The phase of Z0 (-1 deg at 50 MHz, R comparable to omega L) goes into the waves there, S refers to the real |Z0|. Check: feeds against a via port in the line, 0.05-1 GHz, |Sij - Sji| 0.007 -> below 1e-4, largest singular value 1.004 -> 1.0000.
     - Only |Z0| and the attenuation are carried down: the phase of Z0 of a leaking feed gave |S| 1.06 at 0.5 GHz. References need a misfit below 0.005.
     - The |dS| of up to 7e-3 between the dense and FFT solvers at 0.1 GHz (decision 74) was this.
 
