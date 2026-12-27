@@ -749,7 +749,8 @@ class HOperator:
                     # for each other (5 -> 40 s with three jobs at a time)
                     lu = spla.splu(Pm, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options=dict(SymmetricMode=True))
                 v = np.random.default_rng(0).standard_normal(Pm.shape[0]).astype(complex)
-                if np.linalg.norm(Pm @ lu.solve(v) - v) < 1e-6 * np.linalg.norm(v):
+                # 1e-3: good enough for GMRES, which checks the solution. With 1e-6 stitched boards took the slow way below 0.3 GHz (2 -> 14 s)
+                if np.linalg.norm(Pm @ lu.solve(v) - v) < 1e-3 * np.linalg.norm(v):
                     self._prec, kind = lu.solve, "sparse LU"
             except (MemoryError, RuntimeError):
                 pass
