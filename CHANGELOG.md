@@ -23,6 +23,7 @@
 - **Fixed: iterative solver gave up too early** ("GMRES stopped at residual 4e-06 ... accepted", or "did not converge") when the last step had already overshot its own target; it now goes on to 1e-6.
 - **Results change below 1-2 GHz: ports at low frequency** (decision 82). S was wrong where the feed's fit window is only a few degrees long. Plain line, |S11| (linear) at 0.05 / 0.1 / 0.3 GHz: 0.155 / 0.078 / 0.025 -> below 0.001;
   50 ohm in series, |S21| at 50 MHz 0.661 -> 0.667; behind a short (shunt via) no usable result below 0.5 GHz before. Costs one more solve per solver object if no frequency of the sweep (about 5 GHz) can give the line data.
+- **Closed shielding box with vias: sweeps 3-7 times faster** (decision 83), S within 2e-5: like boxes without vias, the matrix is filled at a few frequencies and interpolated. 49 frequencies, N 1515: 261 -> 54 s. `interp=None` fills every frequency.
 - **Fixed: FFT solver with vias outside the rectangle round all copper** (decision 81), for example stitching vias between two planes beside a line without a pour: S was off by up to 0.02 (linear) at 28 GHz. Dense and H-matrix were right.
 - **New warning "feed not described by one line wave"** (decision 80): the misfit of a port's line wave is above 2.5 %, so its S-parameters are doubtful (S21 and S12 differ). The error "feed line too short or mesh too coarse" says which
   `max_cell` or feed length would do.

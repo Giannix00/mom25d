@@ -360,11 +360,14 @@ class ViaWave:
 
     def own(self, greens, KK, zs):
         """Zv (2 nv, 2 nv) without the charges at the copper: the currents among themselves and the wall loss."""
-        Zv = KK / (1j * greens.omega * EPS0)
-        if zs:
-            r = zs * np.array([z1 - z0 for z0, z1 in self.geom.via_spans]) / (np.pi * np.array([v.drill for v in self.geom.vias]))
-            Zv += np.diag(np.r_[r, r / 3])
-        return Zv
+        return KK / (1j * greens.omega * EPS0) + self.wall_loss(zs)
+
+    def wall_loss(self, zs):
+        """(2 nv, 2 nv): loss of the barrels with surface impedance zs (or 0)."""
+        if not zs:
+            return 0.0
+        r = zs * np.array([z1 - z0 for z0, z1 in self.geom.via_spans]) / (np.pi * np.array([v.drill for v in self.geom.vias]))
+        return np.diag(np.r_[r, r / 3])
 
     def extended(self, greens, IVpad, zs=0.0):
         """Zb (2 nv, nb), Zv (2 nv, 2 nv): via rows of Z for the pulses, then the linear functions."""

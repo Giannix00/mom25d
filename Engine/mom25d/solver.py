@@ -1253,11 +1253,7 @@ class Solver:
         after the via segments when vias pass planes through antipads)."""
         g = greens or self.greens(freq)
         zs, zv = self._zs(freq)
-        if self.vias_full and self._wave is None:
-            from .viawave import ViaWave
-
-            self._wave = ViaWave(self)
-        Z = assemble(self.mesh, g, zs, geom=self.geometry(), zs_via=zv, wave=self._wave)
+        Z = assemble(self.mesh, g, zs, geom=self.geometry(), zs_via=zv, wave=self.via_wave())
         nf = getattr(self.mesh, "n_frills", 0)
         if nf:
             from .antipad import FrillModel
@@ -1289,6 +1285,14 @@ class Solver:
             Zx[nj:, nj:] = 0.5 * (Y + Y.T)
             return Zx
         return Z
+
+    def via_wave(self):
+        """viawave.ViaWave of the full-wave vias, or None."""
+        if self.vias_full and self._wave is None:
+            from .viawave import ViaWave
+
+            self._wave = ViaWave(self)
+        return self._wave
 
     def apertures(self):
         """ApertureModel of the layout's plane apertures (aperture.py)."""

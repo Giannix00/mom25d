@@ -170,8 +170,9 @@ def test_feed_ports_inside_a_box(kind):
     assert abs(b.S[0, 1, 0] - a.S[0, 1, 0]) < 5e-3
 
 
-def _filter_in_box(tand=0.0, sigma=None, ground_loss=False, top="pec", second=False, via=False):
-    st = Stackup([Dielectric(0.3 * mm, 3.66, tand), Dielectric(0.3 * mm, 2.2, tand), Dielectric(3 * mm, 1.0)],
+def _filter_in_box(tand=0.0, sigma=None, ground_loss=False, top="pec", second=False, via=False, uniform=False):
+    e1, e2, e3 = (2.2, 2.2, 2.2) if uniform else (3.66, 2.2, 1.0)
+    st = Stackup([Dielectric(0.3 * mm, e1, tand), Dielectric(0.3 * mm, e2, tand), Dielectric(3 * mm, e3, tand * uniform)],
                  {"m1": 1, "m2": 2}, top, sigma, 35e-6, ground_loss)
     lay = Layout()
     lay.add_rect(0, 4.6 * mm, 20 * mm, 5.4 * mm, layer="m1")
@@ -208,14 +209,16 @@ def test_box_modes():
     assert near > 1e6 * off
 
 
-@pytest.mark.parametrize("case", ["lossless", "lossy", "two levels"])
+@pytest.mark.parametrize("case", ["lossless", "lossy", "two levels", "vias", "vias, one dielectric"])
 def test_box_sweep_between_fills(case):
     """Sweep across box resonances with the matrix from a few fills against a fill at every frequency."""
     from mom25d.boxinterp import box_modes
 
-    kw = {"lossless": {}, "lossy": dict(tand=0.005, sigma=5.8e7, ground_loss=True), "two levels": dict(second=True, sigma=5.8e7)}[case]
+    loss = dict(tand=0.005, sigma=5.8e7, ground_loss=True)
+    kw = {"lossless": {}, "lossy": loss, "two levels": dict(second=True, sigma=5.8e7), "vias": dict(via=True, **loss),
+          "vias, one dielectric": dict(via=True, uniform=True)}[case]
     mesh, st = _filter_in_box(**kw)
-    f1 = abs(box_modes(st, 20 * mm, 12 * mm, 20 * GHz)[0][0])
+    f1 = abs(box_modes(st, 20 * mm, 12 * mm, 20 * GHz)[0][0]) if "one" not in case else C0 / 2 / np.sqrt(2.2) * np.hypot(1 / (20 * mm), 1 / (12 * mm))
     F = np.sort(np.r_[np.linspace(1, 17, 15) * GHz, f1 * (1 + 2e-3), f1 * (1 - 2e-4)])
     assert F[0] < f1 < F[-1]
     s = Solver(mesh, st, verbose=False)
@@ -226,7 +229,7 @@ def test_box_sweep_between_fills(case):
     greens = s._open_greens
     s._open_greens = lambda *a, **k: fills.append(a[0]) or greens(*a, **k)
     got = s.sweep(F).S
-    assert len(fills) == len(bi.nodes) + (~covered).sum() + (case == "lossy")
+    assert len(fills) == len(bi.nodes) + (~covered).sum() + bool(kw.get("ground_loss"))
     fills.clear()
     ref = s.sweep(F, interp=None).S
     assert len(fills) == len(F)
@@ -237,9 +240,9 @@ def test_box_sweep_fills_when_it_must():
     from mom25d.boxinterp import BoxInterp
 
     F = np.linspace(1, 8, 20) * GHz
-    for kw in (dict(top="air"), dict(via=True)):
+    for kw, vias in ((dict(top="air"), "auto"), (dict(via=True), "quasi-static")):
         mesh, st = _filter_in_box(**kw)
-        s = Solver(mesh, st, verbose=False)
+        s = Solver(mesh, st, verbose=False, vias=vias)
         assert BoxInterp.why_not(s) and s._plan_box(F) is None
     mesh, st = _filter_in_box()
     s = Solver(mesh, st, verbose=False)

@@ -12,6 +12,9 @@ is smooth, and a polynomial in x through a few fills gives it at every other fre
 The kernels are known mode by mode in closed form, so the error of the interpolation is worked out before anything is
 filled: number of fills, number of poles, and the frequencies that still need a fill of their own (error above TOL).
 A and K are interpolated apart, so a loop current keeps no charge.
+
+Full-wave vias (viawave.py): jw Z of their rows is a function of x with the same poles. It is interpolated as a whole, before the
+linear functions are eliminated (that step is not linear in Z), with the same weights, so loops through vias keep no charge either.
 """
 
 import numpy as np
@@ -92,6 +95,21 @@ def box_modes(stack, a, b, fmax):
     return sorted(out, key=lambda q: abs(q[0]))
 
 
+class _ViaRows:
+    """Stands in for a ViaWave in assemble(): keeps the via rows of a lossless wall apart, nothing eliminated."""
+
+    def __init__(self, wave):
+        self.wave = wave
+
+    def rows(self, greens, IVpad, zs=0.0):
+        nv, nb = self.wave.geom.nv, self.wave.geom.nb
+        self.Zb, self.Zv = self.wave.extended(greens, IVpad)
+        return np.zeros((nv, nb), complex), np.zeros((nv, nv), complex), np.zeros((nb + nv, 0), complex), np.zeros((0, 0), complex)
+
+    def quasi_static(self, greens, IVpad, zs=0.0):
+        return 0.0
+
+
 class _At:
     """What a sweep needs of a kernel object at an interpolated frequency."""
 
@@ -104,6 +122,7 @@ class BoxInterp:
     solver = BackRef()
     TOL = 1e-4  # largest error of a mode's kernel relative to the largest mode (0: always fill). |dS| comes out about as large or less
     NOISE = 1e-6  # error of a fill itself, multiplied by the sum of the weights
+    VIA_TOL = 1e-2  # the same for the via kernels, relative to their change from the static ones (inductance of loops through vias)
     BESIDE = 1e-3  # distance (in w^2) of a fill from a resonance
     MAX_FILLS = 20
     MEMORY = 0.4  # part of the available memory the fills may take
@@ -120,8 +139,10 @@ class BoxInterp:
             return "no shielding box"
         if st.top != "pec":
             return "box open at the top"
-        if m.n_vias or getattr(m, "n_frills", 0) or getattr(m, "n_ap", 0) or st.planes:
-            return "vias or inner planes"
+        if getattr(m, "n_frills", 0) or getattr(m, "n_ap", 0) or st.planes:
+            return "inner planes"
+        if m.n_vias and not (solver.vias_full and solver.via_wave().on.all()):
+            return "quasi-static vias"
         if st.dispersive:
             return "permittivity changes with frequency"
         return None
@@ -170,14 +191,34 @@ class BoxInterp:
             out.append(np.concatenate([g.reshape(-1, k.size) * (sinsin if i else 1) for i, g in enumerate(G)]))
         return np.array(out)
 
-    def errors(self, freqs, nodes, xp, exact):
+    def _via_kernels(self, freqs):
+        """The same for the kernels of the full-wave vias (None without vias)."""
+        s = self.solver
+        if not s.mesh.n_vias:
+            return None
+        from .viawave import SectionKernels
+
+        a, b = s.box[2] - s.box[0], s.box[3] - s.box[1]
+        kmax = 4 * np.pi * self.fmax / C0 * np.sqrt(max(d.eps_r for d in s.stack.layers)) + 4 * np.pi / min(a, b)
+        k = np.pi * np.hypot(np.arange(1, int(kmax * a / np.pi) + 2)[:, None] / a, np.arange(1, int(kmax * b / np.pi) + 2)[None] / b).ravel()
+        k = k[(k <= kmax) | (k == k.min())].astype(complex)
+        spans = s.via_wave().pieces[0][0]
+        return np.array([SectionKernels(f, s.stack, spans, None)._spectral(k) for f in freqs])
+
+    def errors(self, freqs, nodes, xp, exact, via=None):
         """Interpolation error at freqs: largest over kernels and modes, relative to the kernel's largest mode, plus the
         error of the fills."""
         x = (2 * np.pi * np.asarray(freqs)) ** 2
         V = self._kernels(np.sqrt(nodes) / (2 * np.pi))
         w = self._weights(x, nodes, xp)
         Y = np.tensordot(w, V, 1)
-        return self.NOISE * np.abs(w).sum(1) + (np.abs(Y - exact).max(2) / np.maximum(np.abs(exact).max(2), 1e-300)).max(1)
+        err = self.NOISE * np.abs(w).sum(1) + (np.abs(Y - exact).max(2) / np.maximum(np.abs(exact).max(2), 1e-300)).max(1)
+        if via is not None:
+            E = np.abs(np.tensordot(w, self._via_kernels(np.sqrt(nodes) / (2 * np.pi)), 1) - via).max(2)
+            size, change = np.abs(via).max(2), np.abs(via - self.via0).max(2)
+            size, change = (np.maximum(v, 1e-6 * v.max(1, keepdims=True)) for v in (size, change))  # some kernels are zero but for rounding
+            err = np.maximum(err, np.maximum((E / size).max(1), (E / change).max(1) * self.TOL / self.VIA_TOL))
+        return err
 
     def plan(self, freqs, adaptive=False):
         """Choose fills and poles for the sweep's frequencies; False if exact fills are as fast."""
@@ -187,9 +228,16 @@ class BoxInterp:
         self.fmax = f[-1]
         a, b = s.box[2] - s.box[0], s.box[3] - s.box[1]
         modes = [q[0] for q in box_modes(s.stack, a, b, 2.0 * f[-1])]
+        ec = [d.eps_r * (1 - 1j * d.tand) for d in s.stack.layers]
+        if s.mesh.n_vias and np.ptp(ec) == 0:  # one dielectric: the modes with a vertical field only, which vias excite and flat copper does not
+            m = np.arange(1, 2 + int(4 * f[-1] / C0 * np.sqrt(ec[0].real) * max(a, b)))[:, None]
+            v = (C0 / 2 / np.sqrt(ec[0]) * np.hypot(m / a, m.T / b)).ravel()
+            modes = sorted(modes + [q if ec[0].imag else q.real for q in v if abs(q) < 2.0 * f[-1]], key=abs)
         inband = sum(abs(q) <= f[-1] for q in modes)
         t = f if len(f) <= 60 else f[np.unique(np.linspace(0, len(f) - 1, 60).astype(int))]
         exact, best = self._kernels(t), None
+        via = self._via_kernels(t)
+        self.via0 = None if via is None else self._via_kernels([1e-3 * f[0]])[0]
         x = (2 * np.pi * f) ** 2
         solved = min(len(f), 12) if adaptive else len(f)  # frequencies that will be solved
         for n in range(3, self.MAX_FILLS + 1):
@@ -198,20 +246,21 @@ class BoxInterp:
                 nodes = self._nodes(x, n, xp)
                 if np.diff(nodes).min() < 1e-6 * nodes[0]:
                     continue
-                e = self.errors(t, nodes, xp, exact)
+                e = self.errors(t, nodes, xp, exact, via)
                 cost = n + np.mean(e > self.TOL) * solved
                 if best is None or (cost, e.max()) < best[:2]:
                     best = cost, e.max(), nodes, xp
         if best[0] > 0.7 * solved:
             return False
-        N, nt = s.mesh.n_basis, len(s.mesh.tris)
+        N, nt = s.geometry().nb, len(s.mesh.tris)
         npt = sum(len(p.vpts) for p in s.pm)
         self.real = not any(d.tand for d in s.stack.layers)
         size = (8 if self.real else 16) * (2 * N * N + npt * nt)
         if (len(best[2]) + 1) * size + 16 * nt * nt > self.MEMORY * _available_memory():
             return False
         self.nodes, self.xp = best[2:]
-        self.f, self.err = f, self.errors(f, self.nodes, self.xp, exact if len(t) == len(f) else self._kernels(f))
+        self.f, self.err = f, (self.errors(f, self.nodes, self.xp, exact, via) if len(t) == len(f) else
+                             self.errors(f, self.nodes, self.xp, self._kernels(f), self._via_kernels(f)))
         return True
 
     def covers(self, f):
@@ -228,7 +277,8 @@ class BoxInterp:
         w, nt = 2 * np.pi * f, geom.nt
         g = BoxedGreens(s._open_greens(f, ground_loss=False), s.box, s._box_reach)
         IV = np.empty((nt, nt), complex)
-        Z = assemble(s.mesh, g, 0.0, geom=geom, charges=IV)
+        rows = _ViaRows(s.via_wave()) if geom.nv else None
+        Z = assemble(s.mesh, g, 0.0, geom=geom, charges=IV, wave=rows)[:geom.nb, :geom.nb]
         P = geom.Cdiv
         K = P.T @ (P.T @ (0.5 * (IV + IV.T))).T
         del IV
@@ -238,9 +288,13 @@ class BoxInterp:
         M = None
         if floor:
             gl = BoxedGreens(s._open_greens(f), s.box, s._box_reach)
-            M = ((assemble(s.mesh, gl, 0.0, geom=geom) - Z) / s.stack.surface_impedance(f)).real
+            M = ((assemble(s.mesh, gl, 0.0, geom=geom, wave=rows and _ViaRows(rows.wave))[:geom.nb, :geom.nb] - Z)
+                 / s.stack.surface_impedance(f)).real
         A = (Z - K / (1j * w * EPS0)) / (1j * w)
-        return [y.real.copy() if self.real else y for y in (A, K, W)], M
+        out = [A, K, W]
+        if rows is not None:
+            out += [1j * w * rows.Zb, 1j * w * rows.Zv]
+        return [y.real.copy() if self.real else y for y in out], M
 
     def fill(self):
         fl = np.sqrt(self.nodes) / (2 * np.pi)
@@ -285,7 +339,24 @@ class BoxInterp:
             np.add.at(Z, (ii, jj), (zs[ii] if np.ndim(zs) else zs) * g)
         if self.floor is not None:
             Z += s.stack.surface_impedance(f) * self.floor
-        return Z
+        return Z if len(self.data[0]) == 3 else self._with_vias(Z, f)
+
+    def _with_vias(self, Z, f):
+        """Z with the rows of the via segments, as assemble() and ViaWave.rows() leave it."""
+        s, jw = self.solver, 2j * np.pi * f
+        wave, geom = s.via_wave(), s.geometry()
+        nb, nv = geom.nb, geom.nv
+        Zb, Zv = self._sum(f, 3) / jw, self._sum(f, 4) / jw
+        Zv = 0.5 * (Zv + Zv.T) + wave.wall_loss(s._zs(f)[1])
+        L = nv + np.nonzero(wave.lin)[0]
+        out = np.empty((nb + nv, nb + nv), complex)
+        out[:nb, :nb], out[nb:, :nb], out[:nb, nb:], out[nb:, nb:] = Z, Zb[:nv], Zb[:nv].T, Zv[:nv, :nv]
+        if L.size:
+            U = np.vstack([Zb[L].T, Zv[:nv][:, L]])
+            SU = np.linalg.solve(Zv[np.ix_(L, L)], U.T)
+            for c in range(0, nb + nv, 1024):
+                out[:, c:c + 1024] -= U @ SU[:, c:c + 1024]
+        return 0.5 * (out + out.T)
 
     def line_voltage(self, f, q, ports):
         """Solver.line_voltage at the sample points of these ports, one after the other."""

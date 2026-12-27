@@ -280,8 +280,8 @@ lay.add_box_port("1", (0, 21*mm), 1.5*mm, layer="C2")    # delta gap between a w
 - Box-wall ports are de-embedded: the gap's mesh-dependent shunt capacitance (0.1 pF for a 2 mm strip in a 2 mm high air box) is found from
   two auxiliary lines and taken off (`deembed=False` leaves it in). The gaps of neighbouring ports are taken as uncoupled.
 - Dense solver only; no antipads, plane openings or thick metal; needs numba.
-- Sweeps of a closed box (`top="pec"`) without vias or inner planes: the matrix is filled at a few frequencies and interpolated between them
-  with the box resonances taken out (`boxinterp.py`, decision 65). The error is worked out beforehand from the kernels; frequencies where it would
+- Sweeps of a closed box (`top="pec"`) without inner planes: the matrix is filled at a few frequencies and interpolated between them
+  with the box resonances taken out (`boxinterp.py`, decisions 65 and 83). The error is worked out beforehand from the kernels; frequencies where it would
   be above 1e-4 are filled. `sweep(..., interp=None)` fills every frequency.
 - Validation (`Engine/tests/test_box.py`, `Models/boxed_filter`): table vs image sums < 4e-7 of the near field; TEM line
   across a closed box: beta 4e-5, Z0 65.57 vs 65.30 ohm (2-D finite differences); cavity modes 15.7-24.1 GHz within

@@ -1152,7 +1152,7 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
 76. **Full-wave vias in a shielding box** (2026-12-27; `viawave.SectionKernels.images`, test `test_vias_in_a_box`). The D and K kernels are vertical-current / charge quantities, so every wall reflection changes their sign (as gV and gW in `box.py`): image pairs
     with the open kernel plus a `BoxTable` of all the others. Kernels against the sum over 81 lateral images: 3e-6. `vias="auto"` therefore no longer falls back to quasi-static in a box, and the warning is gone.
     Two 50 ohm lines, 2.8 mm apart, stitched pour between them, closed box 12 x 8 x 2.75 mm, against Palace (order 2, 96 k tets; 49 k tets within 0.35 dB), port capacitance fitted out, 5 / 10 / 15 / 20 GHz: near-end coupling
-    -59.2 / -46.1 / -50.5 / -39.7 dB Palace, -59.5 / -46.4 / -50.6 / -40.2 full-wave, -58.8 / -45.9 / -56.6 / -36.6 quasi-static; far end within 0.3 dB (quasi-static 1.9 dB). Sweeps still fill every frequency (`BoxInterp.why_not`).
+    -59.2 / -46.1 / -50.5 / -39.7 dB Palace, -59.5 / -46.4 / -50.6 / -40.2 full-wave, -58.8 / -45.9 / -56.6 / -36.6 quasi-static; far end within 0.3 dB (quasi-static 1.9 dB). Sweeps: decision 83.
     The sparse LU of the FFT / H-matrix preconditioner without pivoting is accepted at a residual of 1e-3 instead of 1e-6 (GMRES checks the solution): stitched boards below 0.3 GHz 20 -> 8 s per frequency, same iterations.
 77. **Box-wall ports de-embedded** (2026-12-27; `box.port_capacitance`, `Solver._gap_capacitance`, `add_box_port(deembed=True)`, test `test_box_port_deembedding`). The delta gap at the wall has a shunt capacitance that is only a matter of the cell at
     the wall: 0.55 mm line on 0.254 mm of eps_r 3.66: 41 / 52 / 61 fF for cells of 0.15 / 0.06 / 0.03 mm, i.e. |S11| -12 dB at 20 GHz for a matched line. Two auxiliary lines (length L and 2 L, same stack, width, position, cell at the wall)
@@ -1189,6 +1189,12 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - The phase of Z0 (-1 deg at 50 MHz, R comparable to omega L) goes into the waves there, S refers to the real |Z0|. Check: feeds against a via port in the line, 0.05-1 GHz, |Sij - Sji| 0.007 -> below 1e-4, largest singular value 1.004 -> 1.0000.
     - Only |Z0| and the attenuation are carried down: the phase of Z0 of a leaking feed gave |S| 1.06 at 0.5 GHz. References need a misfit below 0.005.
     - The |dS| of up to 7e-3 between the dense and FFT solvers at 0.1 GHz (decision 74) was this.
+83. **Closed box with full-wave vias: sweeps between a few fills too** (2026-12-27; `boxinterp._ViaRows`, `BoxInterp._via_kernels`, `VIA_TOL`, test `test_box_sweep_between_fills[vias]`). jw Z of the via rows has the same poles in x = w^2 as the rest. It is interpolated
+    as a whole, with the weights of A and K, so that loops through vias keep no charge, and **before** the linear via functions are eliminated: that Schur step is not linear in Z. Wall loss is added exactly afterwards.
+    - Planning: the via kernels are checked mode by mode like the others, and also against their change from static (`VIA_TOL` 1e-2), which is the inductance of a loop through vias at the low end. Kernels that are zero but for rounding must not count.
+    - A box filled with one dielectric has modes with a vertical field only (TM_mn0): flat copper does not see them, vias do; `plan` adds their poles.
+    - 49 frequencies, 2-26 GHz: N 627 69 -> 18 s, N 921 128 -> 19 s, N 1309 187 -> 39 s, N 1515 261 -> 54 s. |dS| <= 2e-5 against exact fills (1e-4 at one point of a resonator in a lossless box), <= 1e-5 from 50 MHz on.
+    - Still filled at every frequency: open top (cuts, not only poles), inner planes / antipads, quasi-static vias, `f_ref`. There `sweep(adaptive=1e-3)` solves 13-16 of 49 points, |dS| up to 2e-4.
 
 ## Validation baseline (keep these numbers when changing things)
 
