@@ -89,6 +89,21 @@ def test_line_across_closed_box():
         th = abs(np.angle(np.linalg.eigvals(B @ np.linalg.inv(A))[0]))
         assert th == pytest.approx(k * 5 * mm, rel=1e-3)
         assert (A[0, 1] / (1j * np.sin(k * 10 * mm))).real == pytest.approx(65.30, rel=0.01)
+        assert np.sqrt(A[0, 1] / A[1, 0]).real == pytest.approx(65.30, rel=0.01)  # the wall ports add nothing
+
+
+def test_box_port_deembedding():
+    """Decision 77: a 50 ohm line from wall to wall is matched, whatever the cells; the gap left in reflects."""
+    f = np.array([1.0, 10.0, 20.0]) * GHz
+    st = Stackup([Dielectric(0.254 * mm, 3.66, 0.002), Dielectric(2.5 * mm, 1.0)], {"top": 1}, "pec")
+    for along_x, kind, edge, on in ((True, "grid", 0.06, True), (False, "tri", 0.15, True), (True, "grid", 0.06, False)):
+        lay, q = Layout(), (lambda x, y: (x * mm, y * mm)) if along_x else (lambda x, y: (y * mm, x * mm))
+        lay.add_rect(*q(0, 2.6 - 0.275), *q(12, 2.6 + 0.275))
+        lay.add_box(0, 0, *q(12, 8))
+        for n, x in (("1", 0), ("2", 12)):
+            lay.add_box_port(n, q(x, 2.6), 0.55 * mm, deembed=on)
+        s11 = np.abs(Solver(lay.mesh(0.4 * mm, edge * mm, kind=kind), st, verbose=False).sweep(f, interp=None).S[:, 0, 0])
+        assert s11.max() < 6e-3 if on else s11.max() > 0.2
 
 
 def test_cavity_resonances_seen_by_a_via_probe():

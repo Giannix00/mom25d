@@ -270,3 +270,55 @@ def add_box_terms(vals, IV, geom, greens, lt, pb, near_factor=3.0, far_factor=10
         _fast.box_vals(vals, IV, pb, src, V, geom.cA, geom.cV, q7, geom.qw, q3, geom.mw, cen, geom.fw[:, 0],
                        geom.size, x, c, complex(pr.cA), complex(pr.cV), float(pr.dz), tab.c, tab.h, greens.a, greens.b,
                        1j * omega * MU0, 1 / (1j * omega * EPS0), near_factor, far_factor)
+
+
+# ------------------------------------------------------------------- ports
+def port_capacitance(solver, port, length=None):
+    """Capacitance [F] (complex: dielectric loss) of the delta gap of a box port, from two straight lines of the port's width
+    from wall to wall in the same stack and cross-section, one twice as long: with T the chain matrices, T1 T2^-1 T1 is the
+    product of the two gaps alone, [[1, 0], [2 Y, 1]] (the double-delay method). The gap's field is much smaller than a
+    wavelength, so one low frequency is enough: C falls by 3 % up to 20 GHz (0.55 mm line, 0.254 mm of eps_r 3.66)."""
+    from .mesh import Layout
+    from .solver import Solver
+
+    mesh, st, box = solver.mesh, solver.stack, solver.box
+    cells = getattr(mesh, "cells", None)
+    if cells is None:
+        return 0.0
+    at, w = np.array(port["at"]), port["width"]
+    ax = 0 if min(abs(at[0] - box[0]), abs(at[0] - box[2])) < 1e-3 * w else 1  # the line runs along this axis
+    lo, B = box[1 - ax], box[3 - ax] - box[1 - ax]
+    y = at[1 - ax] - lo
+    if y - w / 2 < 1e-3 * w or y + w / 2 > B - 1e-3 * w:  # copper from side wall to side wall: no line to calibrate with
+        return 0.0
+    # cells at the wall: they set the capacitance (+12 fF for half the size, where the whole is 52 fF)
+    li = mesh.layer_names.index(port["layer"])
+    e = np.nonzero(mesh.on_box & (mesh.edge_layer == li) & (np.abs(mesh.edge_mid[:, ax] - at[ax]) < 1e-3 * w)
+                   & (np.abs(mesh.edge_mid[:, 1 - ax] - at[1 - ax]) < w / 2))[0]
+    tri = np.nonzero((mesh.tri_basis[..., None] == e).any((1, 2)))[0]
+    d = np.median(np.abs(mesh.verts[tri][..., ax] - at[ax]).max(1))
+    H = float(st.z[-1]) if st.top == "pec" else np.inf
+    if length is None:
+        length = max(3 * min(B, H) / np.pi, 6 * d, 2 * w)
+    kw = dict(cells)
+    if kw["edge_cell"] is None and d > 0.7 * kw["max_cell"]:
+        kw["max_cell"] = d
+    else:
+        kw["edge_cell"] = d
+    er = max(abs(q.eps_r) for q in st.layers)
+    f = np.array([3e8 / np.sqrt(er) / (40 * length)])
+    T = []
+    for L in (length, 2 * length):
+        lay = Layout()
+        p, q = (0.0, max(y - w / 2, 0.0)), (L, min(y + w / 2, B))
+        lay.add_rect(*(p + q if ax == 0 else p[::-1] + q[::-1]), layer=port["layer"])
+        lay.add_box(0.0, 0.0, *((L, B) if ax == 0 else (B, L)))
+        for k, x in enumerate((0.0, L)):
+            lay.add_box_port(str(k), (x, y) if ax == 0 else (y, x), w, port["layer"], deembed=False)
+        S = Solver(lay.mesh(**{**kw, "max_cell": min(kw["max_cell"], 0.15 * min(length, B))}), st, verbose=False).sweep(f, interp=None).S[0]
+        a, b, c, e = S.ravel()
+        T.append(np.array([[(1 + a) * (1 - e) + b * c, 50 * ((1 + a) * (1 + e) - b * c)],
+                           [((1 - a) * (1 - e) - b * c) / 50, (1 - a) * (1 + e) + b * c]]) / (2 * c))
+    X = T[0] @ np.linalg.solve(T[1], T[0])
+    C = X[1, 0] / (4j * np.pi * f[0])
+    return C.real if st.lossless else C

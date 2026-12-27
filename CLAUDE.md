@@ -1153,6 +1153,12 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     Two 50 ohm lines, 2.8 mm apart, stitched pour between them, closed box 12 x 8 x 2.75 mm, against Palace (order 2, 96 k tets; 49 k tets within 0.35 dB), port capacitance fitted out, 5 / 10 / 15 / 20 GHz: near-end coupling
     -59.2 / -46.1 / -50.5 / -39.7 dB Palace, -59.5 / -46.4 / -50.6 / -40.2 full-wave, -58.8 / -45.9 / -56.6 / -36.6 quasi-static; far end within 0.3 dB (quasi-static 1.9 dB). Sweeps still fill every frequency (`BoxInterp.why_not`).
     The sparse LU of the FFT / H-matrix preconditioner without pivoting is accepted at a residual of 1e-3 instead of 1e-6 (GMRES checks the solution): stitched boards below 0.3 GHz 20 -> 8 s per frequency, same iterations.
+77. **Box-wall ports de-embedded** (2026-12-27; `box.port_capacitance`, `Solver._gap_capacitance`, `add_box_port(deembed=True)`, test `test_box_port_deembedding`). The delta gap at the wall has a shunt capacitance that is only a matter of the cell at
+    the wall: 0.55 mm line on 0.254 mm of eps_r 3.66: 41 / 52 / 61 fF for cells of 0.15 / 0.06 / 0.03 mm, i.e. |S11| -12 dB at 20 GHz for a matched line. Two auxiliary lines (length L and 2 L, same stack, width, position, cell at the wall)
+    give it by the double-delay method; T1 T2^-1 T1 = [[1, 0], [2Y, 1]] holds to 2e-3, C falls by 3 % up to 20 GHz, so one low frequency serves the sweep (0.5 s). L = 3 / k_c of the box's height or width: 1 % from the long limit.
+    The matched line then has |S11| < -46 dB up to 20 GHz (tri mesh -58), its Z0 from one length alone 49.9-50.1 ohm for all cells (raw 47-120). Taken off in `_extract`, so S, waves and net currents agree.
+    `Models/boxed_filter`: S21 minus FDTD, posts, rms 1.0 -> 0.36 dB, filter 0.83 -> 0.76 dB. In phase it now differs more, because the FDTD ports still have a gap of their own (complex |dS21| 0.03 -> 0.07).
+    Not covered: coupling between two neighbouring wall ports' gaps; copper over the whole width of the box (no line to calibrate with, C = 0).
 
 ## Validation baseline (keep these numbers when changing things)
 

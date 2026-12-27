@@ -43,7 +43,7 @@ result assumes anyway (infinite layers, PEC ground, sheet copper, ...) is in [AS
 | Limitation | Symptom | Do instead / check |
 |---|---|---|
 | Rectangular, and the walls run through **every** layer | A cover standing on L1 is not this: below L1 the real board goes on | Use it where the ground under the cover walls is stitched densely; other shapes need a 3-D solver |
-| Box-wall ports include the gap's shunt capacitance, which grows slowly as the mesh is refined | A matched line looks 10 % too long electrically | De-embed with two line lengths, or use feed ports inside the box |
+| **Box-wall ports**: the gap's capacitance is taken off port by port (D77) | Two wall ports closer than about the substrate height: the coupling between their gaps stays in S | Keep them apart, or use feed ports inside the box with `pairs=` |
 | **Vias in a box**: the published curve (arXiv:2605.18492 Fig. 10) is not reproduced | S21 at 1 GHz -35 dB, paper -57 dB | openEMS of the same geometry agrees with mom25d (S21 1.0 dB rms, 1.8 dB max, 1-4 GHz; `Models/boxed_filter/crosscheck`), not with the paper |
 | Side walls, cover and floor losses: only the floor's (`ground_loss`) | Q of box modes too high | — |
 | Dense solver, no antipads / plane openings / thick metal | NotImplementedError | — |

@@ -466,17 +466,19 @@ class Layout:
         self._touch()
         return self
 
-    def add_box_port(self, name, at, width, layer="top", z_ref=50.0):
+    def add_box_port(self, name, at, width, layer="top", z_ref=50.0, deembed=True):
         """Internal port between a box wall and the copper that reaches it: a delta gap along the copper's edge on
         the wall, centred at `at` (x, y) [m] and `width` wide. Voltage copper -> wall, port current flowing into
-        the wall. Not de-embedded: S refers to the wall and contains the gap's own (small) capacitance."""
+        the wall. S refers to the wall. The gap's own capacitance (50 fF for a 0.55 mm line on 0.254 mm of eps_r 3.66; it
+        grows as the mesh gets finer) is found from two straight lines of this width and taken off (box.port_capacitance,
+        decision 77); deembed=False leaves it in."""
         if self.box is None:
             raise ValueError("add_box_port needs a box (Layout.add_box)")
         names = [q.name for q in self.lumped] + [q.name for q in self.ports] + [q["name"] for q in self.internal_ports]
         if name in names:
             raise ValueError(f"name {name!r} already used")
         self.internal_ports.append(dict(kind="box", name=name, at=(float(at[0]), float(at[1])), width=float(width),
-                                        layer=layer, z_ref=float(z_ref)))
+                                        layer=layer, z_ref=float(z_ref), deembed=bool(deembed)))
         return self
 
     def add_component(self, model, gaps):
@@ -725,6 +727,7 @@ class Layout:
             m = morph_mesh(like, self)
             if m is not None:
                 m.morphed = True
+                m.cells = getattr(like, "cells", None)
                 return m
         if kind == "tri":
             m = Mesh.from_layout_tri(self, max_cell, edge_cell, min_angle, max_aspect, size=size, edge_growth=edge_growth)
@@ -733,6 +736,8 @@ class Layout:
             m = Mesh.from_layout(self, max_cell, edge_cell, snap, edge_growth)
         else:
             raise ValueError("kind must be 'grid' or 'tri'")
+        m.cells = dict(max_cell=max_cell, edge_cell=edge_cell, kind=kind, min_angle=min_angle, max_aspect=max_aspect,
+                       edge_growth=edge_growth)
         if self.apertures:
             groups = []
             for lo, hi, region, mc, ec, *sz in self.apertures:

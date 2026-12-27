@@ -1062,6 +1062,7 @@ class Solver:
         self._hop = None
         self._adaptive = False  # in an adaptive sweep
         self._box_plan = None  # BoxInterp of the adaptive sweep going on
+        self._gap_c = None  # capacitance of the box ports' gaps, on first use
         self.z0_fixed = None if z0 is None else np.asarray(z0, float)
         v = mesh.nodes
         self.rho_max = 1.02 * np.hypot(*(v.max(0) - v.min(0)))
@@ -1838,8 +1839,11 @@ class Solver:
         if ni:  # internal ports: V = Vs - z_ref I, power waves a = Vs / 2 sqrt(z), b = (V - z I) / 2 sqrt(z)
             Vs = np.zeros((ni, n))
             Vs[:, npt:] = np.eye(ni)
-            Acoef[npt:] = Vs / (2 * zi[:, None])  # current-normalized: a / sqrt(z)
-            Bcoef[npt:] = -(Vs - 2 * zi[:, None] * gap_currents) / (2 * zi[:, None])  # -b / sqrt(z)
+            V = Vs - zi[:, None] * gap_currents
+            # without the current through the capacitance of a box port's gap (decision 77)
+            cur = gap_currents - 2j * np.pi * f * self._gap_capacitance()[:, None] * V
+            Acoef[npt:] = (V + zi[:, None] * cur) / (2 * zi[:, None])  # current-normalized: a / sqrt(z)
+            Bcoef[npt:] = -(V - zi[:, None] * cur) / (2 * zi[:, None])  # -b / sqrt(z)
             zl[npt:] = zi
         SI = -Bcoef @ np.linalg.inv(Acoef)  # S for current-normalized waves
         if npt and self.z0_fixed is None:
@@ -1851,6 +1855,15 @@ class Solver:
         zr[npt:] = zi
         d = np.sqrt(zr)
         return d[:, None] * SI / d[None, :], zr, gam, zl, res, Acoef
+
+    def _gap_capacitance(self):
+        """[F] of every internal port's gap, to be taken off: box ports (box.port_capacitance), 0 for the others."""
+        if self._gap_c is None:
+            from .box import port_capacitance
+
+            self._gap_c = np.array([port_capacitance(self, ip) if ip["kind"] == "box" and ip.get("deembed") else 0.0
+                                    for ip in self.iports], complex)
+        return self._gap_c
 
     def _anchor_z0(self, SI, zfeed, zi, prior=1e-4):
         """Feed reference impedances refined by reciprocity with the internal
