@@ -1145,6 +1145,9 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     6593 10.0 / 1.9; 12 ports, N 6132 9.7 / 3.2; stitched GCPW, N 4320 5.1 / 2.5 (near share 5 %); caged via, N 6059 10.4 / 4.6. |dS| <= 5e-5 from 1 GHz. Fine sweeps, where the dense solver interpolates Z, cost it still the LU: break-even about N 3000.
     - At 0.1 GHz |dS| 5e-5 to 7e-3 (4 mm caged via). Not from GMRES tolerance, grid order or near range; finer quadrature moves the dense result by 1e-3 too. |S11| is 0.08 there: 5-12 mm feeds are too short for that frequency.
     - Tried: LU in single precision with refinement. 25 % off a dense solve at N 4474, fails below about 0.3 GHz. Dropped. The dense LU now works on Z^T, which saves a copy of Z.
+75. **Plane openings: quadrature by distance, far pairs compiled** (2026-12-27; `aperture._near_values`, `_fast.aperture_far`, test `test_coupling_compiled_equals_numpy`). Every pair of an opening and a metal triangle closer than 5 dz had both cut into
+    parts of dz, up to 112 x 112 points. The kernel is only that narrow right under the metal: now the parts are at most hypot(dz, distance between the triangles). |dS| 2e-6 against the old rule, which is itself 5e-6 from one twice as fine.
+    A 3-point rule for the smallest ratios gained 5 % and cost 4 times the error. The far pairs are summed without (points x points) matrices. Slotted GCPW, N 4793 with 1388 in the opening: 23.0 -> 9.2 s per frequency.
 
 ## Validation baseline (keep these numbers when changing things)
 

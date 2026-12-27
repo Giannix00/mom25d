@@ -252,15 +252,17 @@ def chunk_vals(greens, lt, pb, r, groups, wo, V, cA, cV, src, omega, jwmu, inv_j
 
 if ENABLED:
     @nb.njit(parallel=True, cache=True)
-    def aperture_near(pt, ps, toff, tpts, tw, soff, spts, sw, Va, Vs, x, c, out):
+    def aperture_near(pt, ps, la, ls, start, nq, tpts, tw, sstart, spts, sw, Va, Vs, x, c, out):
         """Aperture coupling, near pairs (aperture.py): for pair p (test
         triangle pt[p], source triangle ps[p]) out[p, i, j] = sum_k sum_l
         w_k w_l (r_k - a_i) . G(r_k - r'_l) . (r'_l - b_j), G = h_a Rot - h_s Q,
-        with the fine rules (points tpts[toff[t]:toff[t+1]], ...) and the
-        spline (x, c) of [h_a, h_s]."""
+        with rule la[p] for t and ls[p] for s (rule q has nq[q] points per
+        triangle, those of t from start[q] + t nq[q] on in tpts, tw) and
+        the spline (x, c) of [h_a, h_s]."""
         for p in nb.prange(pt.size):
             t, s = pt[p], ps[p]
-            for k in range(toff[t], toff[t + 1]):
+            k0, l0 = start[la[p]] + t * nq[la[p]], sstart[ls[p]] + s * nq[ls[p]]
+            for k in range(k0, k0 + nq[la[p]]):
                 rx, ry, wk = tpts[k, 0], tpts[k, 1], tw[k]
                 # A = sum_l w G r',  B = sum_l w G  (B row-major 2x2)
                 Ax = 0j
@@ -269,7 +271,7 @@ if ENABLED:
                 Bxy = 0j
                 Byx = 0j
                 Byy = 0j
-                for l in range(soff[s], soff[s + 1]):
+                for l in range(l0, l0 + nq[ls[p]]):
                     dx = rx - spts[l, 0]
                     dy = ry - spts[l, 1]
                     r2 = dx * dx + dy * dy
@@ -298,6 +300,45 @@ if ENABLED:
                     vy = Ay - (Byx * bx + Byy * by)
                     for i in range(3):
                         out[p, i, j] += wk * ((rx - Va[t, i, 0]) * vx + (ry - Va[t, i, 1]) * vy)
+
+    @nb.njit(parallel=True, cache=True)
+    def aperture_far(t0, t1, nptr, nind, Pa, Wa, Va, cAa, Ps, Ws, Vs, cAs, bs, ncol, x, c):
+        """Aperture coupling of the aperture triangles t0 ... t1 - 1 with all source triangles but the near ones nind[nptr[t]:nptr[t + 1]],
+        rules of few points (Pa (nt, K, 2), Wa (nt, K); Ps, Ws): (t1 - t0, 3, ncol), the sources' half-bases summed into columns bs."""
+        ns = Ps.shape[0]
+        out = np.zeros((t1 - t0, 3, ncol), np.complex128)
+        for t in nb.prange(t0, t1):
+            skip = np.zeros(ns, np.bool_)
+            skip[nind[nptr[t]:nptr[t + 1]]] = True
+            for s in range(ns):
+                if skip[s]:
+                    continue
+                for k in range(Pa.shape[1]):
+                    rx, ry, wk = Pa[t, k, 0], Pa[t, k, 1], Wa[t, k]
+                    Ax = Ay = Bxx = Bxy = Byx = Byy = 0j
+                    for l in range(Ps.shape[1]):
+                        px, py = Ps[s, l, 0], Ps[s, l, 1]
+                        dx, dy = rx - px, ry - py
+                        r2 = dx * dx + dy * dy
+                        ha, hs = _spline2(x, c, np.sqrt(r2))
+                        c2, s2 = ((dx * dx - dy * dy) / r2, 2 * dx * dy / r2) if r2 > 0 else (0.0, 0.0)
+                        w = Ws[s, l]
+                        gxx, gxy, gyx = w * hs * s2, w * (ha - hs * c2), w * (-ha - hs * c2)
+                        Bxx += gxx
+                        Bxy += gxy
+                        Byx += gyx
+                        Byy -= gxx
+                        Ax += gxx * px + gxy * py
+                        Ay += gyx * px - gxx * py
+                    for j in range(3):
+                        b = bs[s, j]
+                        if b < 0:
+                            continue
+                        vx = cAs[s, j] * (Ax - (Bxx * Vs[s, j, 0] + Bxy * Vs[s, j, 1]))
+                        vy = cAs[s, j] * (Ay - (Byx * Vs[s, j, 0] + Byy * Vs[s, j, 1]))
+                        for i in range(3):
+                            out[t - t0, i, b] += wk * cAa[t, i] * ((rx - Va[t, i, 0]) * vx + (ry - Va[t, i, 1]) * vy)
+        return out
 
 
 if ENABLED:

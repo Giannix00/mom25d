@@ -323,20 +323,16 @@ def _subdivide(V, level):
     return V
 
 
-def _fine_rule(V, area, size, dz, max_level=2, frac=1.0):
-    """Per triangle: quadrature points and weights fine enough for a kernel
-    of width dz (sub-triangles <= dz, 7 points each). Returns lists."""
-    lev = np.clip(np.ceil(np.log2(np.maximum(size / (frac * dz), 1.0))), 0, max_level).astype(int)
-    pts, wts = [None] * len(V), [None] * len(V)
-    for L in np.unique(lev):
-        sel = np.nonzero(lev == L)[0]
-        sub = _subdivide(V[sel], L).reshape(sel.size, 4**L, 3, 2)
-        P = quad_points(sub.reshape(-1, 3, 2), TRI7_BARY).reshape(sel.size, -1, 2)
-        W = np.broadcast_to(TRI7_W[None, :] * (area[sel] / 4**L)[:, None, None],
-                            (sel.size, 4**L, 7)).reshape(sel.size, -1)
-        for k, t in enumerate(sel):
-            pts[t], wts[t] = P[k], W[k]
-    return pts, wts
+def _rules(V, area, levels):
+    """Quadrature rules on the triangles V, 7 points on each of 4^L congruent parts for L in `levels`, one after the other:
+    points (.., 2), weights, first index of each rule."""
+    P, W, start, n = [], [], np.zeros(max(levels) + 1, np.int64), 0
+    for L in levels:
+        start[L] = n
+        P.append(quad_points(_subdivide(V, L), TRI7_BARY).reshape(-1, 2))
+        W.append((TRI7_W * np.broadcast_to(area[:, None, None] / 4**L, (len(V), 4**L, 1))).ravel())
+        n += len(W[-1])
+    return np.concatenate(P), np.concatenate(W), start
 
 
 def _tri_data(mesh):
@@ -380,7 +376,7 @@ class ApertureModel:
     TEM_DYNAMIC = True  # full-span vias in closed sections: H1(2) TEM field (False: static 1/(2 pi rho))
     CUT_DZ = 25.0  # metal sources further than CUT_DZ * dz from the aperture are left out
     DROP = 1e-7  # coupling entries below DROP x the largest are dropped
-    FINE_FRAC = 1.0  # fine-rule sub-triangles at most FINE_FRAC * dz across
+    FINE_FRAC = 1.0  # parts at most FINE_FRAC x the width of the kernel (_near_values) across
 
     def __init__(self, solver):
         self.solver = solver
@@ -559,28 +555,33 @@ class ApertureModel:
 
     def _near_values(self, Va, Aa, sza, Vs, As, szs, kern, pt, ps):
         """(npairs, 3, 3) sum_k sum_l w_k w_l (r_k - a_i) . G . (r'_l - b_j)
-        over the fine rules of the near pairs (pt[p], ps[p])."""
+        over the near pairs (pt[p], ps[p]). The kernel varies over a length of at least hypot(dz, distance between the triangles):
+        each triangle is cut into parts of at most FINE_FRAC x that, 7 points each (decision 75)."""
         from . import _fast
 
-        dz = kern.dz
         ut, inv_t = np.unique(pt, return_inverse=True)
         us, inv_s = np.unique(ps, return_inverse=True)
-        Pa, Wa = _fine_rule(Va[ut], Aa[ut], sza[ut], dz, self.FINE_LEVEL, self.FINE_FRAC)
-        Ps, Ws = _fine_rule(Vs[us], As[us], szs[us], dz, self.FINE_LEVEL, self.FINE_FRAC)
-        toff = np.r_[0, np.cumsum([len(p) for p in Pa])]
-        soff = np.r_[0, np.cumsum([len(p) for p in Ps])]
-        tp, tw = np.concatenate(Pa), np.concatenate(Wa)
-        sp_, sw = np.concatenate(Ps), np.concatenate(Ws)
+        d = np.linalg.norm(Va[pt].mean(1) - Vs[ps].mean(1), axis=1) - 0.6 * (sza[pt] + szs[ps])
+        width = np.hypot(kern.dz, np.maximum(d, 0))
+
+        def rule(size):
+            x = np.maximum(size / (self.FINE_FRAC * width), 1.0)
+            return np.clip(np.ceil(np.log2(x)), 0, self.FINE_LEVEL).astype(np.int64)
+        la, ls = rule(sza[pt]), rule(szs[ps])
+        nq = np.array([7 * 4**L for L in range(self.FINE_LEVEL + 1)], np.int64)
+        tp, tw, start = _rules(Va[ut], Aa[ut], np.unique(la))
+        sp_, sw, sstart = _rules(Vs[us], As[us], np.unique(ls))
         out = np.zeros((pt.size, 3, 3), complex)
         if _fast.ENABLED:
             x, c = np.ascontiguousarray(kern._spl.x, float), np.ascontiguousarray(kern._spl.c, complex)
-            _fast.aperture_near(inv_t.astype(np.int64), inv_s.astype(np.int64), toff, tp, tw, soff, sp_, sw,
+            _fast.aperture_near(inv_t.astype(np.int64), inv_s.astype(np.int64), la, ls, start, nq, tp, tw, sstart, sp_, sw,
                                 np.ascontiguousarray(Va[ut]), np.ascontiguousarray(Vs[us]), x, c, out)
             return out
         for p in range(pt.size):  # plain numpy fallback
             a, b = inv_t[p], inv_s[p]
-            pa, wa = tp[toff[a]:toff[a + 1]], tw[toff[a]:toff[a + 1]]
-            pb, wb = sp_[soff[b]:soff[b + 1]], sw[soff[b]:soff[b + 1]]
+            ia = start[la[p]] + nq[la[p]] * a + np.arange(nq[la[p]])
+            ib = sstart[ls[p]] + nq[ls[p]] * b + np.arange(nq[ls[p]])
+            pa, wa, pb, wb = tp[ia], tw[ia], sp_[ib], sw[ib]
             d = pa[:, None, :] - pb[None, :, :]
             ka, ks = kern(np.hypot(d[..., 0], d[..., 1]))
             X = wa[None, :, None] * (pa[None] - Va[ut[a]][:, None, :])  # (3,K,2)
@@ -594,6 +595,8 @@ class ApertureModel:
         triangles src (one metal level) to D (na x local columns, colmap:
         main basis -> local column)."""
         import scipy.sparse as sp
+
+        from . import _fast
 
         Va, Aa, ba, cAa, sza = g["tri"]
         Vm, Am, bm, cAm, szm = self.main
@@ -633,6 +636,16 @@ class ApertureModel:
         P3s = quad_points(Vs, TRI3_BARY).reshape(-1, 2)
         W3s = (TRI3_W[None, :] * As[:, None]).ravel()
         Ys = (W3s[:, None, None] * (P3s[:, None, :] - np.repeat(Vs, 3, axis=0)))  # (3ns,3,2)
+        if _fast.ENABLED:
+            nptr = np.r_[0, np.cumsum([0 if n is None else n.size for n in near])].astype(np.int64)
+            nind = np.concatenate([n for n in near if n is not None] + [np.zeros(0, int)]).astype(np.int64)
+            x, c = np.ascontiguousarray(kern._spl.x, float), np.ascontiguousarray(kern._spl.c, complex)
+            for t0 in range(0, nta, 256):
+                HB = _fast.aperture_far(t0, min(nta, t0 + 256), nptr, nind, P3a, W3a, np.ascontiguousarray(Va), cAa, P3s.reshape(ns, 3, 2),
+                                        W3s.reshape(ns, 3), Vs, cAs, bs, nbm, x, c)
+                rows = ba[t0:t0 + 256]
+                np.add.at(D, rows[rows >= 0], HB[rows >= 0])
+            return
         chunk = max(1, int(1e6 // (3 * ns)))
         for t0 in range(0, nta, chunk):
             tt = np.arange(t0, min(nta, t0 + chunk))

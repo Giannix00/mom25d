@@ -2,6 +2,7 @@
 inner plane (air-backed, the slot carries the field) against a 2-D quasi-static FD
 solution of the same cross-section (via walls from L1 to the plane)."""
 import numpy as np
+import pytest
 from shapely.geometry import box
 
 from mom25d import CoplanarGround, Dielectric, GHz, Layout, Solver, Stackup, mm
@@ -75,3 +76,17 @@ def test_view_planes_show_apertures():
     area = 0.5 * np.abs((a[:, 1, 0] - a[:, 0, 0]) * (a[:, 2, 1] - a[:, 0, 1])
                         - (a[:, 2, 0] - a[:, 0, 0]) * (a[:, 1, 1] - a[:, 0, 1])).sum()
     assert abs(area - (40 - 6)) < 1e-6
+
+
+def test_coupling_compiled_equals_numpy(monkeypatch):
+    """Near and far pairs of opening and metal triangles: compiled kernels against the numpy path."""
+    from mom25d import _fast
+
+    if not _fast.ENABLED:
+        pytest.skip("numba")
+    lay, st = _gcpw(0.6, L=1.0, feed=3.0)
+    s = Solver(lay.mesh(0.4 * mm, kind="tri"), st, verbose=False, method="dense")
+    B = s.apertures().blocks(20 * GHz)[0]
+    monkeypatch.setattr(_fast, "ENABLED", False)
+    ref = s.apertures().blocks(20 * GHz)[0]
+    assert abs(B - ref).max() < 1e-12 * abs(ref).max()
