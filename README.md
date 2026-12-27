@@ -732,7 +732,7 @@ would not fit in memory), and this one without numba above 7000:
 frequency point (86 of 106 s at N = 8980), but Z varies smoothly with
 frequency once its 1/(jω) term and the propagation phase between basis
 functions are taken out. `sweep(freqs, interp=FreqInterp())` fills Z only
-at evenly spaced anchor frequencies and interpolates W = jω Z e^{+jk_e R}
+at evenly spaced anchor frequencies (closer at the low end) and interpolates W = jω Z e^{+jk_e R}
 (cubic, the 4 nearest anchors; k_e = √εeff k₀) in between:
 
 ```python
