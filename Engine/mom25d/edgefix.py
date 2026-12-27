@@ -11,6 +11,21 @@ Thick metal of thickness t (Layout.add_thickness(t=)): the side walls carry no c
 import numpy as np
 
 EDGE_GROWTH = 0.11  # also the default of Layout.mesh(edge_growth=)
+CONCAVE = 3.0  # inner corners (bends, tees, steps) move this many times further than the mitre of their edges
+
+
+def _run_lengths(a, b, n, L, N):
+    """Length of the straight piece of outline that each edge a -> b (normal n, length L) belongs to."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    m = len(a)
+    ins, outs = np.full(N, -1), np.full(N, -1)
+    ins[b], outs[a] = np.arange(m), np.arange(m)
+    k = np.nonzero((ins >= 0) & (outs >= 0))[0]
+    k = k[np.sum(n[ins[k]] * n[outs[k]], 1) > 0.98]
+    _, run = connected_components(coo_matrix((np.ones(len(k)), (ins[k], outs[k])), shape=(m, m)), directed=False)
+    return np.bincount(run, L)[run]
 
 
 def grow_edges(nodes, tris, tri_layer, layout=None, tol=0.0, factor=None):
@@ -41,6 +56,8 @@ def grow_edges(nodes, tris, tri_layer, layout=None, tol=0.0, factor=None):
     on_rim = np.zeros(len(nodes), bool)
     on_rim[a] = True
     one_cell = on_rim[c] & (np.bincount(t, minlength=len(T))[t] == 1)  # copper one cell wide here
+    # no more than the length of the straight edge itself: the end of a line one long cell wide needs 0.11 x its width, not x the cell
+    h = np.minimum(h, _run_lengths(a, b, n, L, len(nodes)))
     names = [] if layout is None else (layout.layer_names() or ["top"])
     wall = getattr(layout, "thick_t", {})  # thick metal: the side walls that the two sheets leave out
     extra = np.array([wall.get(q, 0.0) for q in names])[np.asarray(tri_layer, int)[t]] if wall else 0.0
@@ -66,6 +83,8 @@ def grow_edges(nodes, tris, tri_layer, layout=None, tol=0.0, factor=None):
     size = np.hypot(*u.T)
     top = 2 * np.maximum(g1, g2)
     u *= (np.minimum(size, top) / np.maximum(size, 1e-300))[:, None]
+    turn = 1.0 - np.sum(n1 * n2, 1)  # 1 - cos(turning angle): 1 at a right angle
+    u *= np.where((det < -0.2), 1.0 + (CONCAVE - 1.0) * np.minimum(turn, 1.0), 1.0)[:, None]
 
     # other copper of the layer in the way: at most a quarter of the gap
     size = np.hypot(*u.T)

@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from mom25d import Dielectric, Layout, Solver, Stackup, mm
-from mom25d.edgefix import EDGE_GROWTH
+from mom25d.edgefix import CONCAVE, EDGE_GROWTH
 
 pytest.importorskip("shapely")
 pytest.importorskip("triangle")
@@ -99,3 +99,33 @@ def test_port_voltage_is_the_mean_over_the_cells(kind):
     assert len(pm.vpts) == n * (pm.at.max() + 1) and pm.at.max() + 1 < 1.5 * pm.s.size
     along = np.repeat(np.abs(pm.vpts[::n, 0]), n)[:, None]
     np.testing.assert_allclose(pm.voltages(along)[:, 0], pm.s + 4 * mm, rtol=1e-9)
+
+
+def test_inner_corners_and_line_ends():
+    """Inner corners move CONCAVE x the mitre of their edges (square bend, right angle), outer corners once. The end of a line one long
+    cell wide moves by EDGE_GROWTH x its width, not x the length of the cell."""
+    lay = Layout()
+    lay.add_rect(-2 * mm, 0, 0.5 * mm, 0.5 * mm)
+    lay.add_rect(0, 0, 0.5 * mm, 2 * mm)
+    m0, m = (lay.mesh(0.3 * mm, 0.05 * mm, kind="grid", edge_growth=g) for g in (0, EDGE_GROWTH))
+    d, g = m.nodes - m0.nodes, EDGE_GROWTH * 0.05 * mm
+    at = lambda x, y: d[np.argmin(np.hypot(m0.nodes[:, 0] - x * mm, m0.nodes[:, 1] - y * mm))]
+    np.testing.assert_allclose(at(0, 0.5), [-CONCAVE * g, CONCAVE * g], rtol=0.02)
+    np.testing.assert_allclose(at(0.5, 0), [g, -g], rtol=0.02)
+    lay = Layout()
+    lay.add_rect(0, -0.075 * mm, 2 * mm, 0.075 * mm)
+    x0, x = (lay.mesh(0.4 * mm, 0.075 * mm, kind="tri", edge_growth=g).nodes[:, 0].max() for g in (0, EDGE_GROWTH))
+    assert 0 < x - x0 < 1.05 * EDGE_GROWTH * 0.15 * mm
+
+
+@pytest.mark.parametrize("kind", ["grid", "tri"])
+def test_bend_on_a_coarse_mesh(kind):
+    """Square bend, 0.5 mm line on 0.254 mm eps_r 3.66, edge cells 0.1 mm: |S11| at 10 / 30 GHz within 0.006 of the converged 0.062 / 0.206
+    (0.010 without the extra move of the inner corner, 0.016 without the correction)."""
+    lay = Layout()
+    lay.add_rect(-1.5 * mm, -0.25 * mm, 0.25 * mm, 0.25 * mm)
+    lay.add_rect(-0.25 * mm, -0.25 * mm, 0.25 * mm, 1.5 * mm)
+    lay.add_port("1", (-1.5 * mm, 0), "-x", 0.5 * mm, 5 * mm)
+    lay.add_port("2", (0, 1.5 * mm), "+y", 0.5 * mm, 5 * mm)
+    r = Solver(lay.mesh(0.4 * mm, 0.1 * mm, kind=kind), Stackup([Dielectric(0.254 * mm, 3.66)], {"top": 1}), verbose=False)
+    assert np.abs(r.sweep([10e9, 30e9], interp=None).S[:, 0, 0]) == pytest.approx([0.0624, 0.2060], abs=0.006)

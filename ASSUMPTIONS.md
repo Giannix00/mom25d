@@ -59,7 +59,7 @@ another solver: a difference may be one of these, not an error. Things that fail
 
 - **RWG basis on triangles**, Galerkin testing; singular integrals analytic, smooth parts by Dunavant rules (D1).
 - **Edge correction** (D68): the meshed copper is wider than drawn by 0.11 x edge cell at every edge, to make up for what the cells miss of
-  the edge current and charge. `mesh(edge_growth=0)` meshes it as drawn. View pages show the moved edges.
+  the edge current and charge, and by 3 times that at inner corners (D79; the 3 is fitted to stubs, bends and steps). `mesh(edge_growth=0)` meshes it as drawn. View pages show the moved edges.
 - **Mesh**: edge band of `edge_cell` along every copper edge, interior refined to `min_angle` and bounded by
   `max_cell` (bounded since D37, 2026-10-15; earlier tri meshes had unbounded interiors).
 - **H-matrix** (when chosen): ACA far blocks to a 1e-4 tolerance, GMRES to 1e-6 (accepts small misses with a

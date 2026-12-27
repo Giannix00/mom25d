@@ -1166,6 +1166,13 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - `Stackup(roughness=)`: Rz [m] (cannonball, 14 spheres of 0.06 Rz) or (radius, area ratio): causal Huray factor on the surface impedance of traces, thick metal and ground planes, not of the via walls. Line loss against smooth: 1.141 / 1.527 at 4 / 18 GHz
       for Rz 2 um, surface resistance ratio 1.154 / 1.542. Check the Rz definition of the foil's datasheet (matte side), and that a loss measurement is not already in tand.
     - Wall-port calibration (decision 77) is lossless copper, permittivities as given.
+79. **Edge correction: inner corners 3 x, line ends no more than their width** (2026-12-27; `edgefix.CONCAVE`, `_run_lengths`, tests `test_inner_corners_and_line_ends`, `test_bend_on_a_coarse_mesh`). Found with random boards (new against main).
+    - At inner corners (bends, tees, steps) the cells overestimate the inductance; decision 68 alone made short stubs worse, because it removed the edge error that partly cancelled this. The corner node now moves 3 x its mitre for a right angle,
+      1 + 2 (1 - cos turn) x in general. The best factor was 2-5 by structure and mesh kind; 3 is a fit, not theory. 0.15 x 0.8 mm open stub on a 0.74 mm line (0.21 mm, eps_r 8.9), notch: converged 31.85 GHz;
+      triangles, edge cells 0.1 mm: 31.91 uncorrected, 30.41 decision 68, 31.87 now; grid 31.77 / 31.27 / 31.62. 0.4 x 1.5 mm stub, 18.03 GHz: triangles 17.89 / 17.78 / 18.03.
+      Square bend, 0.5 mm line, edge cells 0.1 mm, |S11| error at 10 / 20 / 30 GHz (linear), triangles: -0.005 -0.011 -0.016 uncorrected, -0.003 -0.007 -0.010 decision 68, 0.002 0.004 0.005 now. Step 0.3 / 1.0 mm, |dS11| at 30 GHz: 0.024 / 0.019 / 0.006.
+      45 deg bend: small either way.
+    - The end of a line one long cell wide moved by 0.11 x the cell length (0.33 mm cell on a 0.15 mm line: 37 um). The cell height is now capped at the length of the straight edge (17 um).
 
 ## Validation baseline (keep these numbers when changing things)
 
