@@ -1173,6 +1173,9 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       Square bend, 0.5 mm line, edge cells 0.1 mm, |S11| error at 10 / 20 / 30 GHz (linear), triangles: -0.005 -0.011 -0.016 uncorrected, -0.003 -0.007 -0.010 decision 68, 0.002 0.004 0.005 now. Step 0.3 / 1.0 mm, |dS11| at 30 GHz: 0.024 / 0.019 / 0.006.
       45 deg bend: small either way.
     - The end of a line one long cell wide moved by 0.11 x the cell length (0.33 mm cell on a 0.15 mm line: 37 um). The cell height is now capped at the length of the straight edge (17 um).
+80. **sweep() warns when one wave does not describe a feed** (2026-12-27; `Solver._check_ports`, `FIT_WARN = 0.03`, tests `test_port_checks.py`). Relative misfit of the wave fit, worst frequency per port. On 29 random boards it separates cleanly:
+    above 0.03 |Sij - Sji| at 50 ohm was 0.04-0.17, below it at most 0.024. Seen on lines between two planes in mixed dielectrics at 28 GHz (they leak into the plate mode, alpha about 95 Np/m). `S` itself is made reciprocal in magnitude by the
+    choice of Z0, so look at the phase of S21 / S12 or at `renormalize(50)`. "Feed line too short" now names the `max_cell` or the feed length that would do.
 
 ## Validation baseline (keep these numbers when changing things)
 

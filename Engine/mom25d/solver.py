@@ -667,9 +667,12 @@ class PortModel:
         s = mesh.cut_positions(port)
         s = s[(s >= margin - 1e-12) & (s <= port.s_gap - margin + 1e-12)]
         if s.size < 4:
-            raise ValueError(f"port {port.name}: feed line too short or mesh too coarse "
-                             f"({s.size} sample cuts in the fitting window "
-                             f"[{margin * 1e3:.3g}, {(port.s_gap - margin) * 1e3:.3g}] mm)")
+            window, cut = port.s_gap - 2 * margin, mesh.cut_positions(port)
+            pitch = float(np.diff(cut).max()) if len(cut) > 1 else port.width
+            fix = [f"max_cell {window / 4 * 1e3:.2g} mm"] if window > port.width / 2 else []
+            fix.append(f"length {(port.length + 4 * pitch - window) * 1e3:.3g} mm (now {port.length * 1e3:.3g})")
+            raise ValueError(f"port {port.name}: feed line too short or mesh too coarse ({s.size} sample cuts in the fitting window "
+                             f"[{margin * 1e3:.3g}, {(port.s_gap - margin) * 1e3:.3g}] mm, 4 needed): use {' or '.join(fix)}")
         self.s = s
         self.cuts = [mesh.cut_edges(port, si) for si in s]
         idx, sgn = mesh.cut_edges(port, port.s_gap)
@@ -1349,6 +1352,7 @@ class Solver:
         return np.stack(cols, 1)
 
     OPEN = 1e12  # ohm: an unloaded lumped gap
+    FIT_WARN = 0.03  # relative misfit of the wave fit on a feed above which sweep() warns
     FFT_N = 3000  # "auto": FFT solver above this many unknowns if few couplings are near ...
     FFT_NEAR = 0.06  # ... at most this share of the triangle pairs at FFT_N, growing with the unknowns (12 % at 6000)
     HMATRIX_N = 7000  # ... FFT or H-matrix solver above this many in any case
@@ -1694,7 +1698,24 @@ class Solver:
                 os.replace(tmp, checkpoint)
         out = SweepResult(freqs, S, zr, gam, zl, res, [p.name for p in self.ports] + [ip["name"] for ip in self.iports],
                           cur if keep_currents else None, waves, None if samples is None else (samples, gap_currents), pairs=list(self.pairs))
-        return self.smooth_ports(out) if smooth_ports and nf >= 6 and npt else out
+        out = self.smooth_ports(out) if smooth_ports and nf >= 6 and npt else out
+        return out if self._adaptive else self._check_ports(out)
+
+    def _check_ports(self, r):
+        """Warn where a feed carries more than the one wave that its S-parameters assume (decision 80). Returns r."""
+        npt = len(self.ports)
+        if not npt or not len(r.freqs):
+            return r
+        res = r.fit_residual[:, :npt]
+        bad = [p for p in range(npt) if res[:, p].max() > self.FIT_WARN]
+        if bad:
+            at = [f"{r.port_names[p]} ({res[:, p].max():.2f} at {r.freqs[res[:, p].argmax()] / 1e9:.3g} GHz)" for p in bad]
+            err = np.abs(r.S - r.S.swapaxes(1, 2))[:, bad].max()
+            warnings.warn(f"feed not described by one line wave: port {', '.join(at[:4])}{' ...' if len(at) > 4 else ''}, relative misfit of current "
+                          f"and voltage along the feed (linear); |Sij - Sji| up to {err:.2f} there. The feed radiates into parallel plates or a "
+                          "surface wave, runs beside other copper or a second feed, or its fit window starts too close to a discontinuity. "
+                          "Longer feed or `margin`, fence vias, Solver(pairs=), or fewer GHz.", stacklevel=3)
+        return r
 
     def _adaptive_sweep(self, freqs, tol, start, max_points, keep_currents, values, checkpoint, wait_memory, interp="auto"):
         """sweep(adaptive=tol)."""
@@ -1781,8 +1802,8 @@ class Solver:
         cur = [done[i].currents[0] if i in done else None for i in range(len(f))] if keep_currents else None
         out = dict(S=Y.reshape(waves.shape), z0=ratio * np.abs(zl), gamma=gam, z0_line=zl, waves=waves,
                    fit_residual=spread(r.fit_residual), solved=solved)
-        return replace(r, freqs=freqs, currents=cur and [cur[i] for i in inverse], samples=None, error=err,
-                       **{q: v[inverse] for q, v in out.items()})
+        return self._check_ports(replace(r, freqs=freqs, currents=cur and [cur[i] for i in inverse], samples=None, error=err,
+                                         **{q: v[inverse] for q, v in out.items()}))
 
     def smooth_ports(self, r, cache=None):
         """SweepResult r (single-frequency port fits) with gamma and Z0 of the feed lines smooth over frequency (portfit.py).

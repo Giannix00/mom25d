@@ -21,6 +21,8 @@
 - **New: foil roughness and causal dispersion** (decision 78): `Stackup(roughness=2e-6)` (Rz [m], or radius and area ratio of Huray's spheres) and `Dielectric(t, eps_r, tand, f_ref=10e9)` (wideband Debye). Off by default.
 - **Many ports: up to 1.7 times faster** (12 ports, N 4596: 2.4 -> 1.35 s per frequency): the line fit handles all excitations of a port at once, same result.
 - **Fixed: iterative solver gave up too early** ("GMRES stopped at residual 4e-06 ... accepted", or "did not converge") when the last step had already overshot its own target; it now goes on to 1e-6.
+- **New warning "feed not described by one line wave"** (decision 80): the misfit of a port's line wave is above 3 %, so its S-parameters are doubtful (S21 and S12 differ). The error "feed line too short or mesh too coarse" says which
+  `max_cell` or feed length would do.
 - **New warning "feeds side by side"** for parallel feeds closer than 8 line heights that are not given as `pairs=`: their coupling is not taken off, so crosstalk comes out 3-10 dB too high.
 - **`add_thickness(..., t=)`** (decision 68): with the copper thickness given, the correction also covers the side walls (C was 1-8 % too low).
 - **Results change: vias through antipads** (decision 67), every via with `antipad=` and the default `vias="auto"`. The barrel now has 8 filaments, so its current may vary round the via; the current enters the pad
