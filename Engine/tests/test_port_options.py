@@ -33,7 +33,7 @@ def test_reciprocal_z0_ignores_bad_voltage():
     SI = S * D[None, :] / D[:, None]  # S = D SI D^-1
     zphi = np.array([50.0, 20.0])
     ports = [Port("a", (0, 0), "-x", 1e-3, 1e-2), Port("b", (0, 0), "+x", 1e-3, 1e-2, z0_from="reciprocity")]
-    ns = types.SimpleNamespace(groups={"a": [0], "b": [1]}, ports=ports, _voltage_z0=Solver._voltage_z0)
+    ns = types.SimpleNamespace(groups={"a": [0], "b": [1]}, ports=ports, _voltage_z0=Solver._voltage_z0, NO_Z0=Solver.NO_Z0)
     assert np.allclose(Solver._reciprocal_z0(ns, SI, zphi), z, rtol=1e-6)
     ports[1].z0_from = "voltage"  # default behaviour: the bad estimate pulls both
     assert not np.allclose(Solver._reciprocal_z0(ns, SI, zphi), z, rtol=1e-2)
@@ -42,6 +42,24 @@ def test_reciprocal_z0_ignores_bad_voltage():
         Solver._reciprocal_z0(ns, SI, zphi)
     with pytest.raises(ValueError):
         Port("c", (0, 0), "+x", 1e-3, 1e-2, z0_from="x")
+
+
+def test_every_port_by_reciprocity_is_refused_before_solving(monkeypatch):
+    lay = Layout()
+    for q, x, d in (("P1", 0.0, "-x"), ("P2", 2 * mm, "+x")):
+        lay.add_port(q, (x, 0), d, 0.55 * mm, 5 * mm, z0_from="reciprocity")
+    lay.add_rect(0, -0.275 * mm, 2 * mm, 0.275 * mm)
+    st = Stackup([Dielectric(0.254 * mm, 3.66)], metals={"top": 1})
+    m = lay.mesh(0.4 * mm)
+
+    def solved(*a, **k):
+        raise AssertionError("solved")
+    monkeypatch.setattr(Solver, "solve_currents", solved)
+    for kw in ({}, {"adaptive": 1e-3}):
+        with pytest.raises(ValueError, match="at least one needs 'voltage'"):
+            Solver(m, st, verbose=False).sweep(np.linspace(5, 20, 9) * GHz, **kw)
+    with pytest.raises(AssertionError, match="solved"):  # a given reference needs no line voltage
+        Solver(m, st, verbose=False, z0=50.0).sweep([5 * GHz])
 
 
 def test_z0_recip_min_drops_weak_couplings():
