@@ -379,6 +379,44 @@ def test_inner_plane():
     assert abs(SkeletonSolver(mesh, stack).solve([60 * GHz])[0] - dense).max() < 2e-3
 
 
+def line_with_vias(length, width, drill, size, extra=lambda layout: None):
+    """A line with a via port to ground at each end, all in micrometres."""
+    layout = Layout()
+    layout.add_rect(0, 0, length * um, width * um, layer="line")
+    for name, x in (("P1", 3 / 8 * width), ("P2", length - 3 / 8 * width)):
+        layout.add_via_port(name, layout.add_via(x * um, width / 2 * um, drill=drill * um, pad=1.05 * drill * um, top="line"))
+    extra(layout)
+    return layout.mesh(max_cell=size * um, edge_cell=size / 4 * um)
+
+
+def test_two_ports_at_one_via():
+    """A port at each end of one via segment: two sources in the same branch."""
+    def both_ends(layout):
+        via = layout.add_via(50 * um, 4 * um, drill=3 * um, pad=3.2 * um, top="line")
+        for name, end in (("LOW", "gnd"), ("HIGH", "line")):
+            layout.add_via_port(name, via, at=end)
+
+    mesh = line_with_vias(100, 8, 3, 4, both_ends)
+    stack = Stackup([Dielectric(8 * um, 4.1)], {"line": 1})
+    freqs = [1 * GHz, 100 * GHz]
+    dense = Solver(mesh, stack, verbose=False, vias="quasi-static").sweep(freqs).S
+    assert abs(SkeletonSolver(mesh, stack).solve(freqs)[0] - dense).max() < 5e-3
+
+
+def test_vias_between_planes():
+    """The wave that a via launches between two planes is missing. That is harmless under a lid far above a chip, and on a board a warning says so."""
+    freqs = [1 * GHz, 150 * GHz]
+    chip, lid = line_with_vias(200, 8, 3, 4), Stackup([Dielectric(8 * um, 4.1), Dielectric(300 * um, 1)], {"line": 1}, top="pec")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        S, _ = SkeletonSolver(chip, lid).solve(freqs)
+    assert abs(S - Solver(chip, lid, verbose=False, vias="quasi-static").sweep(freqs).S).max() < 5e-3
+    board = line_with_vias(600, 40, 20, 20, lambda layout: layout.add_plane("upper"))
+    stack = Stackup([Dielectric(100 * um, 4.1)] * 3, {"line": 1}, planes={"upper": 2})
+    with pytest.warns(UserWarning, match="between two planes"):
+        SkeletonSolver(board, stack).solve([60 * GHz])
+
+
 # ---------------------------------------------------------------- against formulas
 def capacitance(chip):
     """Of a structure whose ports all lie in parallel, at 1 GHz, with the default mesh."""
@@ -665,6 +703,15 @@ def test_refuses_what_it_cannot_do():
     layout.add_gap_port("P1", (10 * mm, 0.5 * mm), (11 * mm, 0.5 * mm), 1 * mm)
     with pytest.raises(NotImplementedError, match="gap ports"):
         SkeletonSolver(layout.mesh(max_cell=1 * mm), board)
+    layout = Layout()  # a via through a plane; no Solver has put the levels of this mesh in the order of the stack
+    layout.add_plane("plane")
+    for name in ("high", "low"):
+        layout.add_rect(0, 0, 100 * um, 8 * um, layer=name)
+        layout.add_via_port(name, layout.add_via(4 * um, 4 * um, drill=3 * um, pad=3.2 * um, top=name, bottom="plane"))
+    layout.add_via(96 * um, 4 * um, drill=3 * um, pad=3.2 * um, antipad=6 * um, top="high", bottom="low")
+    stack = Stackup([Dielectric(8 * um, 4.1)] * 3, {"low": 1, "high": 3}, planes={"plane": 2})
+    with pytest.raises(NotImplementedError, match="antipads"):
+        SkeletonSolver(layout.mesh(max_cell=4 * um), stack)
     with pytest.raises(ValueError, match="no ports"):
         thin_line_without_ports = Structure([Slab(5 * um, 4.1)])
         thin_line_without_ports.add_metal("m", 5 * um, 1 * um, SIGMA)

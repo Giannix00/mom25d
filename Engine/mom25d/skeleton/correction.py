@@ -645,7 +645,7 @@ class TreeSolver(BoxTree):
         yI[n_edges:] += self.extra_inductance @ extra + f.form.extra[:, None] * extra
 
         b = np.zeros((cells.n_branches, P))
-        b[n_edges + self.port_branches] = self.excitation
+        np.add.at(b, n_edges + self.port_branches, self.excitation)  # a via may carry a port at each end
         s = float(f.form.coupling)
         return _Vector(b - yI - self._incidence.T @ potentials, s * potentials - yQ,
                        s * charges - self._incidence @ currents)

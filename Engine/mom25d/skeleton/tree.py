@@ -556,7 +556,8 @@ class BoxTree:
         """Inductance matrix of the extra branches / (mu0 LENGTH); lateral sources have none.
 
         sections: (bottom, top, wavenumber or None) as from Stackup.via_sections. One section with an open top
-        takes the closed formula of a rod and its image. Everything else goes through solver.via_impedance."""
+        takes the closed formula of a rod and its image. Everything else goes through solver.via_impedance; of a wave
+        between two planes only its reactance at the lowest frequency is kept (SkeletonSolver._check_vias)."""
         extra = self.cells.extra
         inductance = np.zeros((self.cells.n_extra, self.cells.n_extra))
         vertical = np.nonzero(~extra.lateral)[0]

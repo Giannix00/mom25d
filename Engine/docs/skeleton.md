@@ -219,6 +219,11 @@ of a few micrometres.
   (decision 53 in `CLAUDE.md`): coupling through stitched ground comes out too
   high. A warning tells when a via is longer than 0.1 rad (12 um of oxide at
   200 GHz).
+- Vias between two planes or under a metal cover launch a wave between the two.
+  It is missing here. For a lid 300 um above a chip that changes nothing
+  (0.001 in S at 150 GHz), for a line between two planes of a board it does
+  (0.34 at 60 GHz with vias of 100 um). A warning tells how many ohms are left
+  out.
 - The current in wide via fields is spread over a few barrels.
 - Layers thinner than about 20 nm, or a metal closer than that to an interface:
   the tables get slow and less accurate. A warning says so.

@@ -28,8 +28,9 @@ from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import numpy as np
+from scipy.special import hankel2
 
-from ..constants import C0
+from ..constants import C0, MU0
 from ..layered import Dielectric, Stackup
 from ..solver import SweepResult
 from .cells import Cells, ExtraBranches
@@ -43,6 +44,7 @@ TYPICAL_CELL = 5e-6  # [m] the compiled kernels are made for cells of about this
 ROUNDING = 1e-6  # error of S from the single-precision matrix entries, which the residual does not show
 SMALL_PIVOT = 1e-5  # smaller pivots mean that single precision may have lost too many digits
 LONG_VIA = 0.1  # [rad] electrical length of a via above which its quasi-static model gets too inaccurate
+RADIAL_WAVE = 1.0  # [ohm] part of the impedance of a via between two planes that may be left out without a warning
 
 
 class PortSource(NamedTuple):
@@ -128,11 +130,11 @@ class SkeletonSolver:
     """
 
     def __init__(self, mesh, stack, impedance=None, resistance=None, ports=None, tol=3e-3, threads=None, verbose=False):
-        self._check(mesh)
         if not 0 < tol < 1 or not (threads is None or threads >= 1):
             raise ValueError(f"tol = {tol} must lie between 0 and 1, threads = {threads} be at least 1")
         stack_at = stack if callable(stack) else stack.at  # with the permittivities of the frequency
         self.mesh = mesh = self._prepared(mesh, stack_at(1e9))
+        self._check(mesh)  # not earlier: antipads show only when the levels are in the order of the stack
         self.ports = self._layout_ports(mesh) if ports is None else list(ports)
         if not self.ports:
             raise ValueError("the mesh has no ports")
@@ -158,6 +160,7 @@ class SkeletonSolver:
         level_z = {name: some_stack.level_z(name) for name in list(some_stack.metals) + list(some_stack.planes or [])}
         extra = ExtraBranches.from_mesh(mesh, level_z, resistance)
         self._via_ends = np.array([extra.z0, extra.z1])
+        self._via_radius = np.array(extra.drill) / 2
         branches, excitation = self._sources(extra)
         cells = Cells(mesh, [level_z[name] for name in mesh.layer_names], extra)
         self._tree = TreeSolver(cells, self._impedance, branches, excitation, tol=tol, threads=self.threads,
@@ -270,7 +273,7 @@ class SkeletonSolver:
         one = np.eye(len(y))
         return np.linalg.solve((one + y).T, (one - y).T).T
 
-    def _check_vias(self, freq):
+    def _check_vias(self, low, freq):
         layers = self._stack(freq * self._scale).layers
         height = np.cumsum([0] + [d.t for d in layers])
         path = np.cumsum([0] + [d.t * np.sqrt(d.eps_r) for d in layers])  # length in vacuum with the same delay
@@ -280,6 +283,18 @@ class SkeletonSolver:
             warnings.warn(f"the longest via measures {length:.2g} rad at {freq / 1e9:.4g} GHz, much for the quasi-static vias of "
                           "SkeletonSolver: coupling through stitched ground may come out too high. mom25d.Solver has "
                           "full-wave vias", stacklevel=3)
+        # Between two planes a via launches a radial wave. The tree has its reactance, as an inductance, at the lowest frequency.
+        left_out = 0.0
+        sections = [self._stack(f * self._scale).via_sections(f * self._scale) for f in (low, freq)]
+        for (_, _, k_low), (bottom, top, k) in zip(*sections):
+            if k is not None:
+                length = np.diff(np.clip(self._via_ends, bottom, top), axis=0)[0]
+                wave = hankel2(0, k * self._via_radius) - 1j * hankel2(0, k_low * self._via_radius).imag
+                ohm = 2 * np.pi * freq * self._scale * MU0 * length**2 / (4 * (top - bottom)) * abs(wave)
+                left_out = max(left_out, ohm.max(initial=0))
+        if left_out > RADIAL_WAVE:
+            warnings.warn(f"vias between two planes or under a metal cover: SkeletonSolver leaves out up to {left_out:.2g} ohm of their "
+                          f"impedance at {freq / 1e9:.4g} GHz, the wave between the planes. mom25d.Solver has it", stacklevel=3)
 
     # ---------------------------------------------------------------- solution
     def _timed(self, step, function, *args, **options):
@@ -291,7 +306,7 @@ class SkeletonSolver:
     def plan(self, low, high):
         """Plan the elimination for frequencies between `low` and `high` [Hz]."""
         low, high = _checked([low, high])
-        self._check_vias(high)
+        self._check_vias(low, high)
         with self._lock:
             tables = [self._timed("tables", self._table, freq * self._scale) for freq in (low, high)]
             self._tree.tol = self.tol
