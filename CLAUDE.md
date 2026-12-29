@@ -1218,6 +1218,41 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       hole 0.30 mm: none 0.195, 12.4 deg -> 0.053, 3.5 deg (0.12 / 0.04 mm cells) -> 0.031, 1.7 deg (0.08 / 0.02 mm); hole 0.24 mm: 0.276, 17.6 deg -> 0.067, 4.5 deg -> 0.046, 2.7 deg. Finer cells change nothing more, so 2-3 deg are left between the solvers.
     - Two board halves joined at their port holes (`network.connect`) against one model with the antipad: 0.17 -> 0.03 at 30 GHz (hole 0.3 mm), 0.06 (0.5 mm). Upside-down board within 1e-7; dense, H-matrix, FFT within 2e-4.
     - Not modelled: what is behind the plane. Not in a shielding box.
+91. **Copper in a plane opening ("metal in void")** (2026-10-17, on the current code 2026-12-29, `mesh.Layout.add_slot_port` /
+    `add_slot_lumped`, `mesh.Mesh.slot_vector`, `solver.Solver.SLOT_SIGN`; tests `tests/test_metal_in_void.py`).
+    An outer-layer pour can be a plane (`planes=`, with a thin air layer above it: planes must be inner
+    interfaces) whose voids are apertures; the copper left inside a void (lines, pads) is a **hole of the aperture
+    region and is not meshed**. Equivalence makes this exact: the closure of the whole level (plane, slots,
+    islands) is PEC on both sides, M lives only in the slots, and an island's potential is the harmonic
+    (circulating) M around it, which RWG with all rim edges excluded contains (E_int = V_int + F - 1 + holes).
+    Putting the island's J on the closure instead is degenerate (a sheet on PEC radiates nothing): that is why the
+    old route (a meshed sheet 2-10 um above the plane level) failed (LIMITATIONS.md).
+    - **Slot port**: the dual of a gap port. A current I driven from point a to b along a straight path across
+      the opening (a sheet current on the closure: H_up - H_dn = J_s x z) adds I c to the H-continuity rows,
+      c_n = int_path f_n . (t x z) dl (exact on every triangle, the path may start / end on copper); port voltage V(b) - V(a) = -c . m. z_ref in parallel = the Woodbury load SLOT_SIGN / z_ref with
+      SLOT_SIGN = -1 in the lumped columns; power waves of a Norton source (a / sqrt z = I_s / 2,
+      -b / sqrt z = I_s / 2 - V / z). `width` spreads the current over parallel paths: a filament's inductance
+      depends on the mesh (a 1 mohm slot load across a 0.2 mm end gap: +40 deg vs the line joined to the plane at
+      11 GHz as a filament, +19 deg over 0.3 mm).
+    - **Slot lumped** (R / L / C across a path): load SLOT_SIGN / Z(f). Vias from an island simply end on the
+      plane level (`top=<plane>`): in each half problem they end on the PEC closure, the slot M carries the
+      difference; a via from the island to the ground behaves like the line joined to the plane plus ~0.1 nH.
+    - **Trap: the path integral must be exact.** Sampled at 4000 points, a loop of M round a node of the opening (E = -grad(phi)
+      of a local phi, zero at the copper) kept a small voltage across it. Loops have no magnetic charge, only a tiny
+      capacitance, so that acted as a capacitor in series with the port: X = -51 ohm at 1 GHz on the 4 mm test line, growing as
+      1 / f and with finer meshes (eeff 2.88 at 1 GHz, 0.7 with half the cells). Now every triangle's stretch of the path
+      is taken with the value in its middle (f is linear), slightly beside the drawn path so that it does not run along edges.
+    - Validation (GCPW of test_gcpw.py with an infinite coplanar ground; 2-D FD Z0 46.55 ohm, eeff 2.693): eeff from lines of
+      4 and 8 mm 2.715 / 2.716 / 2.724 at 1 / 3 / 11 GHz (cells 0.2 / 0.04 mm; 2.713 / 2.713 / 2.722 with half of that), Z0 from L
+      and C per length 46.6-46.7 ohm; passive, reciprocal, S11 = S22. The edge correction (decision 68) works on the openings here too.
+    - The same line as meshed copper with a 2 mm pour and gap ports, 1 / 3 / 11 GHz: |dS| (linear) 0.001 / 0.004 / 0.008 (4 mm), 0.001 /
+      0.002 / 0.018 (8 mm); at 20-30 GHz up to 0.05, where the finite pour loses up to 4 % of the power and the infinite plane 1 %.
+      Unknowns 5685 -> 1171 (4 mm) and 8015 -> 2083 (8 mm), time per frequency 4.8 -> 1.5 s and 7.0 -> 2.7 s (busy machine).
+    - Dense, H-matrix and FFT solver agree within 3e-6 with a strip on a level above (1-25 GHz); that needs the openings' weak
+      couplings in the preconditioner (`HOperator.PREC_AP_FULL`). At 0.1 GHz GMRES does not get below 1e-4: dense solver.
+    - Not done: feed (wave) ports on island lines (use slot ports and reference lines, or qs2d Z0), multi-terminal
+      components on slot paths, FFT / H-matrix solver and grid mesh for models without any meshed copper (dense, `kind="tri"`), the slot field
+      for `line_voltage`.
 
 
 ## Validation baseline (keep these numbers when changing things)
@@ -1341,10 +1376,7 @@ reference cases (e.g. coupled lines) before trusting new features.
 - FFT on uneven meshes: the longest edge sets the grid and the near range of the whole board (decision 50). Plane openings in the FFT: their block is dense.
 
 **From 2026-10-16 (large multilayer boards):**
-- **Fix the metal-in-void limitation**: allow a meshed copper sheet on the same level as a plane, inside that plane's
-  opening (an outer-layer pour as a plane, its voids as openings, the RF line meshed in the void). Today even feed
-  ports fail with the sheet close to the plane's level (LIMITATIONS.md). It would let
-  mostly-solid outer pours be meshed as their voids instead of as metal (large-board unknown counts).
+- ~~Metal in void~~ done (decision 91): copper in the opening of a plane on the same level. Open: feed ports on such lines.
 - Signal via through a stack of plane openings with a ground-via cage: model the coax return (today one quasi-static
   piece with its image in the plane below, D36: series inductance too high, LIMITATIONS.md).
 

@@ -174,6 +174,19 @@ lay.add_via(2*mm, 0, 0.3*mm, top="top", bottom="gnd", connect=("L2",))  # ground
   the TEM radial wave plus the evanescent TM_n series. The TEM term's real
   part is power that leaks into the plane cavity, which is treated as
   infinite (no board-edge resonances); stitching vias short it out.
+- **Copper in a plane's opening:** a mostly solid outer ground pour can be a plane instead of meshed copper. Put a thin air
+  layer on it (planes are inner interfaces) and open its clearances with `add_aperture`; lines and pads left in the opening are not
+  meshed either, only the slots around them are. Ports and parts sit across the slot:
+
+  ```python
+  st = Stackup([Dielectric(0.254*mm, 3.66, 0.002), Dielectric(0.01*mm, 1.0)], metals={}, planes={"L1": 1})
+  lay.add_aperture("L1", clearance.difference(line))                     # shapely geometry [m]
+  lay.add_slot_port("P1", on_pour, on_line, "L1", width=0.3*mm)          # points (x, y) [m] on the copper on both sides
+  lay.add_slot_lumped("R1", on_line_2, on_pour_2, "L1", "R 50", width=0.3*mm)
+  mesh = lay.mesh(0.2*mm, edge_cell=0.04*mm, kind="tri")
+  ```
+
+  The pour is then infinite. Such lines have no feed (wave) ports yet.
 - **Antipads (experimental):** `add_via(..., antipad=0.7*mm)` models the
   clearance hole where a via passes a plane (`antipad.py`). The via is
   split at the plane; the hole is closed and carries an axisymmetric
