@@ -1,5 +1,5 @@
 """Internal S-parameter ports: gap ports (Layout.add_gap_port) and via ports
-at the ground plane (Layout.add_via_port); per-plane via antipads."""
+at a solid plane or a metal level (Layout.add_via_port); per-plane via antipads."""
 
 import numpy as np
 import pytest
@@ -263,8 +263,53 @@ def test_via_port_ends():
     with pytest.raises(ValueError, match="does not end on"):
         lay.add_via_port("D", 1, at="gnd")
     lay.add_via(0, 0.5 * mm, 0.2 * mm, top="sig2", bottom="sig")
-    with pytest.raises(ValueError, match="declared plane"):
-        lay.add_via_port("D", 3)
+    with pytest.raises(ValueError, match="solid plane"):
+        lay.add_via_port("D", 3, hole=0.3 * mm)
+    lay.add_via_port("D", 3)
+    lay.add_via(0.5 * mm, 0.5 * mm, 0.2 * mm, top="sig2", bottom="sig")
+    lay.add_via_port("E", 4, at="sig2")
+    assert [q["at"] for q in lay.internal_ports[3:]] == ["sig", "sig2"]
+
+
+def _two_levels(ends=("ref", "ref"), thick=False):
+    """Line of 6 mm on "sig" over a meshed strip on "ref" (ground plane 0.5 mm below that), a via port between them at each end."""
+    lay = Layout()
+    lay.add_rect(-3 * mm, -0.25 * mm, 3 * mm, 0.25 * mm, layer="sig")
+    lay.add_rect(-3.5 * mm, -1 * mm, 3.5 * mm, 1 * mm, layer="ref")
+    for name, x, at in zip("AB", (-2.8, 2.8), ends):
+        lay.add_via_port(name, lay.add_via(x * mm, 0, 0.2 * mm, pad=0.25 * mm, top="sig", bottom="ref"), at=at)
+    if thick:
+        lay.add_thickness("ref", "ref2")
+    return lay.mesh(0.4 * mm)
+
+
+def _S(mesh, method="dense", t=0.0, up=True):
+    layers = [Dielectric(0.5 * mm, 3.66, 0.003), Dielectric(0.254 * mm, 3.66, 0.003)]
+    metals = {"ref": 1, "sig": 2}
+    if t:
+        layers.insert(1, Dielectric(t, 3.66, 0.003))
+        metals = {"ref": 1, "ref2": 2, "sig": 3} if up else {"ref2": 1, "ref": 2, "sig": 3}
+    return Solver(mesh, Stackup(layers, metals), method=method, verbose=False).sweep([2 * GHz, 15 * GHz]).S
+
+
+def test_via_port_between_metal_levels():
+    """The port at the lower or the upper end of the via is the same gap with the voltage counted the other way."""
+    s = _S(_two_levels())
+    assert np.abs(s - s.transpose(0, 2, 1)).max() < 1e-6
+    assert np.linalg.svd(s, compute_uv=False).max() < 1 + 1e-6
+    assert np.abs(s[:, 1, 0]).min() > 0.8  # ports across the line and its return
+    assert np.abs(_S(_two_levels(("sig", "sig"))) - s).max() < 1e-9
+    one = _S(_two_levels(("ref", "sig")))
+    assert np.abs(one[:, 1, 0] + s[:, 1, 0]).max() < 1e-9 and np.abs(one[:, 0, 0] - s[:, 0, 0]).max() < 1e-9
+    assert np.abs(_S(_two_levels(), "hmatrix") - s).max() < 1e-4
+
+
+def test_via_port_at_thick_metal():
+    """The gap is at the face of the copper towards the via; between its two sheets the side walls would short it."""
+    s = _S(_two_levels(), t=0.018 * mm)
+    for up in (True, False):  # "ref2" is the upper or the lower sheet
+        thick = _S(_two_levels(thick=True), t=0.018 * mm, up=up)
+        assert np.abs(thick - s).max() < 0.03
 
 
 def test_per_plane_antipad():

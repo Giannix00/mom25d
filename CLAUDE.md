@@ -1219,6 +1219,10 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
       hole 0.30 mm: none 0.195, 12.4 deg -> 0.053, 3.5 deg (0.12 / 0.04 mm cells) -> 0.031, 1.7 deg (0.08 / 0.02 mm); hole 0.24 mm: 0.276, 17.6 deg -> 0.067, 4.5 deg -> 0.046, 2.7 deg. Finer cells change nothing more, so 2-3 deg are left between the solvers.
     - Two board halves joined at their port holes (`network.connect`) against one model with the antipad: 0.17 -> 0.03 at 30 GHz (hole 0.3 mm), 0.06 (0.5 mm). Upside-down board within 1e-7; dense, H-matrix, FFT within 2e-4.
     - Not modelled: what is behind the plane. Not in a shielding box.
+88. **Via ports between two metal levels** (2026-12-29; `Layout.add_via_port(name, via, at=)`, tests `test_via_port_between_metal_levels`, `test_via_port_at_thick_metal`). For a chip whose ground is a plane in a lower metal. `at` may now
+    also be a metal level the via ends on (default without a plane at either end: the via's `bottom`). Same port vector as decision 86, on the segment that ends there; at the upper end the same gap with the voltage counted the other way (S to 1e-9).
+    - Thick metal: with the twin sheet towards the via, the last segment runs between the two sheets of one conductor and a gap in it is shorted by the side walls. The port then takes the segment that ends on the twin.
+    - No `hole=` there: the opening in a metal level is meshed copper, its capacitance is in the model anyway.
 
 
 ## Validation baseline (keep these numbers when changing things)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **New: via ports between two metal levels** (decision 88): `lay.add_via_port("P1", via)` for a via that ends on metal at both ends, `at=` chooses the end. On a chip the ground
+  is often a plane in a lower metal.
 - **Fix: `LayeredGreens` stopped with "`y` must contain only finite values"** for two metal levels far apart in a stack with a thin layer
   (0.25-um layer, levels more than 11.8 um apart): exp(K dz) overflowed while the closed-form coefficient was read off.
 - Leaner tables of thin stacks at low frequencies: 62 000 wavenumbers for a 14-um stack with a 0.5-um layer, before 755 000 at 10 GHz (30 s) and ten
