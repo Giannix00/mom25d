@@ -11,6 +11,7 @@
   **Scripts with an edge offset (`EDGE_DELTA`) fitted on lines solved with mom25d need `edge_growth=0`** or a new fit; offsets fitted in a 2-D solver (thick line against sheet) need nothing.
 - **Results change: `mom25d.rfpcb` boards use the edge correction too** (decision 85): line Z0 about 1 % lower, closer to the thick line's (test board, 5 GHz: +1.5 -> +0.6 %). `"model": {"edge_growth": 0}` gives the old mesh. Stored `.npz` files of the old and the new mesh are not
   mixed: the error says which to delete and rerun.
+- **`mom25d.rfpcb` defaults are now a round-number example stack** (35 um copper, 0.1 mm dielectrics, eps_r 3.0): `stack.edge_delta` 0.018 mm, `band` 26-30 GHz, `f0` 28 GHz and the arguments of `circuit.qs2d`. A `board.json` that leaves `edge_delta`, `band` or `f0` out gives other results or plots: set them.
 - **Results change: port voltage of narrow lines** (decision 69): Z0 came out 3 % too high for a line one or two cells wide, 1 % for four cells, 0.1 % for wide lines, because the voltage was read near the middle of the cells.
 - **Models with several vias through antipads: up to 10 times faster** (decision 70), same result. Two signal vias through two planes, N 2323: 88 -> 7 s per frequency.
 - **Faster fill with several layers or antipads** (decision 72): compiled, threaded Bessel functions, same result. Caged via through three planes, N 1209: 4.2 -> 2.5 s per frequency. Needs numba, as the other compiled parts.
