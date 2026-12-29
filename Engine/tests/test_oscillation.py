@@ -137,3 +137,111 @@ def test_parallel_branches(tmp_path):
     assert into, "no loop into the lower branch, 2 mm from the return"
     # victim in one branch of two: path gain = 30 dB amp - 3 dB combine of one input (level difference says +33 dB)
     assert abs(max(r["dg"] for r in into) - (30.0 - 10 * np.log10(2))) < 0.05
+
+
+class _Board:
+    """Just enough of a board for the screen: signal vias and copper by net."""
+
+    def __init__(self, vias=(), copper=None):
+        self._v, self._c = [dict(x=x, y=y, net=n) for x, y, n in vias], copper or {}
+
+    def vias(self, net=None):
+        return [v for v in self._v if net in (None, v["net"])]
+
+    def net_copper(self, layer, net):
+        if (layer, net) not in self._c:
+            raise ValueError(f"net {net} has no copper on {layer}")
+        return self._c[layer, net]
+
+    def fence(self, drill_layers):
+        return np.zeros((0, 3))
+
+
+def _loops(cfg, kind, board=None):
+    chains, _ = osc.trace(cfg)
+    R = osc.assess_all(chains, cfg, board)[0]
+    return [r for r in R["rows"] if r["kind"] == kind], R
+
+
+HIGH = {"amp": {"gain_db": 70.0, "active": True}}
+
+
+def test_auto_range_finds_loops_beyond_dmax(tmp_path):
+    far = _hairpin(25.0)                                  # dmax is 15 mm
+    assert not _loops(_cfg(tmp_path, far, parts=HIGH, auto_range=False), "line-line")[0]
+    ll, R = _loops(_cfg(tmp_path, far, parts=HIGH), "line-line")
+    k = osc.coupling_kL(25.0, 0.2, 50.0, 2.5)
+    c = 20 * math.log10(max(1.7 / 4 * k, 0.3 / 2 * osc.beta_mm(10e9, 2.5) * k * 20.0))
+    assert ll and abs(ll[0]["loop"] - (70.0 + c)) < 0.5
+    # the range ends where the bound (50 mm coupled at most; here the 40 mm of the chain) meets the floor
+    d = R["coverage"]["dmax"]
+    k = osc.coupling_kL(d, 0.2, 50.0, 2.5)
+    span = R["coverage"]["level_span"]["ch1"]
+    length = float(R["samples"]["ch1"]["ds"].sum())
+    b = 20 * math.log10(max(1.7 / 4 * k, 0.3 / 2 * osc.beta_mm(10e9, 2.5) * k * min(length, 50.0)))
+    assert d > 25.0 and abs(b + span + 20.0) < 0.01
+
+
+def test_range_does_not_change_near_loops(tmp_path):
+    a = _loops(_cfg(tmp_path, _hairpin(2.0), auto_range=False), "line-line")[0][0]
+    b = _loops(_cfg(tmp_path, _hairpin(2.0)), "line-line")[0][0]
+    assert a["loop"] == b["loop"] and a["note"] == b["note"]
+
+
+def test_far_lines_at_right_angles_couple_backward_only(tmp_path):
+    path = [{"line": "L1", "points": [[0, 0], [20, 0]]}, {"part": "amp", "label": "A1"},
+            {"line": "L1", "points": [[10, 20], [10, 40]]}]
+    assert not _loops(_cfg(tmp_path, path, parts=HIGH, parallel_cos_far=0.7), "line-line")[0]
+    ll = _loops(_cfg(tmp_path, path, parts=HIGH), "line-line")[0]
+    c = 20 * math.log10(1.7 / 4 * osc.coupling_kL(20.0, 0.2, 50.0, 2.5))
+    assert ll and "backward" in ll[0]["note"] and abs(ll[0]["loop"] - (70.0 + c)) < 0.3
+
+
+def test_line_into_upstream_via(tmp_path):
+    """The output line passes the input's via: the same coupling as from a via there into that line."""
+    out = [[5, 3], [25, 3]]
+    path = [{"line": "L4", "points": [[0, 0], [5, 0]]}, {"via": {"loss_db": 0.0}},
+            {"line": "L1", "points": [[5, 0], [5, -5]]}, {"part": "amp", "label": "A1"}, {"line": "L1", "points": out}]
+    rows = [r for r in _loops(_cfg(tmp_path, path), "via radiation")[0] if r["note"].startswith("line -> via")]
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["vic"] == [] and np.allclose(r["via"], [5, 0]) and r["layer"] == "L1"
+    assert r["agg_stage"] == "after A1" and r["vic_stage"] == "before A1" and abs(r["dg"] - 30.0) < 0.2
+    back = [{"line": "L1", "points": out}, {"part": "amp", "label": "A1"}, {"line": "L4", "points": [[0, 0], [5, 0]]},
+            {"via": {"loss_db": 0.0}}, {"line": "L4", "points": [[5, 0], [5, -5]]}]
+    q = [r for r in _loops(_cfg(tmp_path, back), "via radiation")[0] if not r["note"].startswith("line -> via")
+         and r["layer"] == "L1"]
+    assert len(q) == 1 and abs(q[0]["c"] - r["c"]) < 1e-6
+
+
+def test_off_chain_via_is_a_victim(tmp_path):
+    path = _hairpin(4.0)
+    path[0]["net"], path[2]["net"] = "IN", "OUT"
+    board = _Board(vias=[(10.0, 2.0, "IN"), (3.0, 1.0, "OTHER")])
+    rows, R = _loops(_cfg(tmp_path, path), "via radiation", board)
+    assert len(rows) == 1 and rows[0]["layer"] == "L1"      # the only layer with a line after the amplifier
+    assert all("off-chain IN" in r["note"] and np.allclose(r["via"], [10, 2]) for r in rows)
+    assert R["coverage"]["victim_vias"] == ["IN"]
+    rows, R = _loops(_cfg(tmp_path, path, victim_vias=False), "via radiation", board)
+    assert not rows and R["coverage"]["victim_vias"] == []
+
+
+def test_extra_copper_as_victim(tmp_path):
+    from shapely.geometry import box
+
+    path = [{"line": "L1", "points": [[0, 0], [5, 0]]}, {"part": "pad", "label": "R1"}, {"part": "amp", "label": "A1"},
+            {"line": "L4", "points": [[5, 0], [6, 0]]}, {"line": "L1", "points": [[20, 10], [40, 10]]}]
+    board = _Board(copper={("L1", "BIAS_1"): box(20, 7.9, 40, 8.1)})
+    cfg = _cfg(tmp_path, path, extra_victims=[{"layer": "L1", "net": "BIAS_1", "at": "R1"}])
+    base = _loops(_cfg(tmp_path, path), "line-line", board)[0]
+    rows, R = _loops(cfg, "line-line", board)
+    new = [r for r in rows if "off-chain victim BIAS_1" in r["note"]]
+    assert new and not any("off-chain" in r["note"] for r in base)
+    assert new[0]["loop"] > max([r["loop"] for r in base], default=-999) and abs(new[0]["dg"] - 30.0) < 0.2
+    assert R["coverage"]["extra_victims"] == ["BIAS_1"]
+    S = R["samples"]["ch1"]
+    assert not any(S["extra"][r["agg"]].any() for r in rows)          # a victim, never an aggressor
+    md = open(osc.write_markdown([R], cfg, tmp_path / "o.md")).read()
+    assert "## Coverage" in md and "BIAS_1" in md
+    with pytest.raises(ValueError, match="no part labelled"):
+        _loops(_cfg(tmp_path, path, extra_victims=[{"layer": "L1", "net": "BIAS_1", "at": "R9"}]), "line-line", board)

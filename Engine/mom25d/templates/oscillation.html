@@ -137,7 +137,7 @@ D.layers.forEach((L, li) => {
   const card = document.createElement('div'); card.className = 'card';
   card.innerHTML = `<h2>${L} <span class="sub">(viewed from the top)</span></h2><span class="hint">wheel: zoom · drag: pan · double-click: reset</span>`;
   const svg = el('svg', { class: 'map' }, card);
-  const g = { svg, vb: HOME.slice(), cu: el('g', {}, svg), dots: el('g', {}, svg), vias: el('g', {}, svg), arr: el('g', {}, svg) };
+  const g = { svg, vb: HOME.slice(), cu: el('g', {}, svg), dots: el('g', {}, svg), vias: el('g', {}, svg), arr: el('g', {}, svg), worst: el('g', {}, svg) };
   if (D.copper[L]) el('path', { d: D.copper[L], fill: '#3b444e', 'fill-rule': 'evenodd', transform: 'scale(1,-1)' }, g.cu);
   maps[L] = g;
   $('maps').appendChild(card);
@@ -166,6 +166,8 @@ function scaleMarks(g) {
   g.arr.querySelectorAll('[data-w]').forEach(c => c.setAttribute('stroke-width', c.dataset.w * u));
   g.arr.querySelectorAll('text').forEach(c => c.setAttribute('font-size', 13 * u));
   g.arr.querySelectorAll('circle').forEach(c => c.setAttribute('r', 6 * u));
+  g.worst.querySelectorAll('[data-w]').forEach(c => c.setAttribute('stroke-width', c.dataset.w * u));
+  g.worst.querySelectorAll('text').forEach(c => c.setAttribute('font-size', 14 * u));
 }
 $('reset').onclick = () => zoomAll(() => HOME.slice());
 $('showcu').onchange = e => { for (const L in maps) maps[L].cu.style.display = e.target.checked ? '' : 'none'; };
@@ -206,7 +208,28 @@ function drawMaps(R) {
     if (selRow && (selRow.k === 2 || selRow.layer === L) && !shown.includes(selRow)) shown.push(selRow);
     for (const r of shown) arrow(r, r === selRow, L);
   }
+  drawWorst();
   for (const L in maps) scaleMarks(maps[L]);
+}
+// red circle round the worst loop of the whole screen (all corners), whatever corner / filter is shown
+const WORST = (() => { let w = null, wc = 0;
+  D.corners.forEach((C, ci) => C.rows.forEach(r => { if (!w || r.loop > w.loop) { w = r; wc = ci; } }));
+  return w && { r: w, corner: D.corners[wc].label }; })();
+function drawWorst() {
+  for (const L in maps) maps[L].worst.replaceChildren();
+  if (!WORST) return;
+  const r = WORST.r, xy = D.geo[D.chains[r.ch]].xy, P = [r.axy, r.vxy];   // enclose the whole coupled run
+  for (const i of [...r.agg, ...r.vic]) P.push([xy[2 * i], xy[2 * i + 1]]);
+  const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = -(Math.min(...ys) + Math.max(...ys)) / 2;
+  const rad = Math.max(4, Math.max(...P.map(p => Math.hypot(p[0] - cx, -p[1] - cy))) + 2);
+  for (const L of D.layers) {
+    if (r.k !== 2 && r.layer !== L) continue;
+    const g = maps[L];
+    el('circle', { cx, cy, r: rad, fill: 'none', stroke: '#ff2a2a', 'data-w': 4 }, g.worst);
+    const t = el('text', { x: cx + rad + 1, y: cy + rad, fill: '#ff2a2a', 'font-weight': 700, 'paint-order': 'stroke', stroke: '#0f1317', 'data-w': 3 }, g.worst);
+    t.textContent = `worst case: ${r.loop.toFixed(1)} dB (${WORST.corner}, ${D.chains[r.ch]})`;
+  }
 }
 function arrow(r, hl, L) {
   {

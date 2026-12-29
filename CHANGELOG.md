@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Results change: the oscillation screen searches wider** (`mom25d.oscillation`): as far as the coupling formulas can still close a loop instead of 15 mm (lines) and 40 mm (vias), lines into upstream vias, signal vias beside the chain. A board can show more
+  loops, and worse ones. New: `extra_victims` for other copper, a coverage section in the report, a red circle round the worst loop in the viewer. As before: `"auto_range": false, "victim_vias": false` (lines into vias still count). [Engine/docs/oscillation.md](Engine/docs/oscillation.md).
 - **New: via ports at any solid plane** (decision 86), e.g. a top ground: `lay.add_via_port("OUT1", via)` for a via that ends on a plane declared with `add_plane`, `at=` if both ends are on planes. Before: the ground plane only.
 - **New: the hole of a via port** (decision 87): `lay.add_via_port("OUT1", via, hole=0.3e-3)` puts the capacitance between the barrel and the hole's edge in the model. Against Palace up to 30 GHz (0.2 mm barrel, 0.30 / 0.24 mm hole) the largest |dS| falls from 0.20 / 0.28 to 0.05 / 0.07 (linear), 0.03 / 0.05 with a finer mesh. Without `hole=` nothing changes.
 - **Results change: edge correction, line impedance 1-2 % lower** (decision 68), every model. The edges of the meshed copper and plane openings are moved outwards by 0.11 x their edge cell, which makes up for what the cells miss of
