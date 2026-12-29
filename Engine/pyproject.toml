@@ -18,7 +18,7 @@ dxf = ["shapely>=2", "ezdxf"]
 vf = ["scikit-rf>=1.0"]
 
 [tool.setuptools]
-packages = ["mom25d"]
+packages = ["mom25d", "mom25d.rfpcb"]
 
 [tool.setuptools.package-data]
 mom25d = ["templates/*.html"]  # view3d viewers
