@@ -1606,6 +1606,8 @@ class Solver:
             return self._adaptive_sweep(freqs, 1e-3 if adaptive is True else float(adaptive), start, max_points, keep_currents,
                                         values, checkpoint, wait_memory, interp)
         self.values = dict(values or {})
+        if self.ports and self.z0_fixed is None and all(p.z0_from == "reciprocity" for p in self.ports):
+            raise ValueError(self.NO_Z0)  # before the first solve, not after it
         exact_box = interp is None  # every frequency filled, no BoxInterp
         if self.box is not None and interp not in (None, "auto"):
             raise NotImplementedError("shielding box: no FreqInterp (Z is not smooth across box resonances)")
@@ -2050,6 +2052,8 @@ class Solver:
             z[members] = np.exp(num / den)
         return z
 
+    NO_Z0 = "every port has z0_from='reciprocity': at least one needs 'voltage', or give the reference: Solver(z0=50.0)"
+
     def _reciprocal_z0(self, SI, zphi, prior=1e-4):
         """Port reference impedances that make S reciprocal.
 
@@ -2066,7 +2070,7 @@ class Solver:
         groups = list(self.groups.values())
         recip = np.array([self.ports[m[0]].z0_from == "reciprocity" for m in groups])
         if recip.all():
-            raise ValueError("every port has z0_from='reciprocity': at least one needs 'voltage'")
+            raise ValueError(self.NO_Z0)
         cmin = getattr(self, "z0_recip_min", None)
         if not recip.any():
             return self._voltage_z0(SI, zphi, groups, prior, cmin)
