@@ -169,6 +169,7 @@ class HOperator:
     PREC_SIZES = 6.0  # plain preconditioner: near entries within this many cell sizes (3: 30x more GMRES its)
     PREC_SIZES_CHARGE = 2.0  # the same for the charge-consistent one (3: 7 instead of 9 its, more fill)
     REUSE = 1.2  # the preconditioner of another frequency is kept up to this ratio of frequencies while it saves time (1: never)
+    PREC_AP_DROP = 1e-3  # aperture M-M entries below this x row max are left out of the preconditioner (3e-2: GMRES stalled)
 
     def __init__(self, solver, leaf=48, eta=1.0, tol=1e-4, near_factor=3.0, far_factor=10.0,
                  block=32, verbose=True):
@@ -738,6 +739,13 @@ class HOperator:
                     keep = np.abs(Za.data) >= 1e-3 * rmax[Za.row]
                     Xs = sp.vstack([Xs, sp.csr_matrix((Za.data[keep], (Za.row[keep], Za.col[keep])),
                                                       shape=Za.shape)])
+                Zxx = np.array(Zxx, copy=True)
+                if self.na:     # the aperture M-M block is dense: keep its strong entries only (a dense 8k block
+                    a0 = nx - self.na   # made the sparse LU and the ILU run out of memory, 2026-10-16)
+                    Y = Zxx[a0:, a0:]
+                    thr = self.PREC_AP_DROP * np.abs(Y).max(axis=1, keepdims=True)
+                    Y[np.abs(Y) < thr] = 0
+                    Zxx[a0:, a0:] = Y
                 Pm = sp.bmat([[Pm, Xs.T], [Xs, sp.csr_matrix(Zxx)]])
             t = time.time()
             Pm = Pm.tocsc()

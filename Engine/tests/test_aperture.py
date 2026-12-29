@@ -65,6 +65,28 @@ def test_dense_equals_hmatrix():
     assert np.abs(rd.renormalize() - rh.renormalize()).max() < 1e-3
 
 
+def test_preconditioner_drops_weak_opening_entries(monkeypatch):
+    """The dense block of an opening goes into the preconditioner thinned out; the solution stays."""
+    from mom25d import hmatrix
+
+    lay, st = _gcpw(0.3, airback=False, L=1.0, feed=4.0)
+    m = lay.mesh(0.4 * mm, edge_cell=0.06 * mm, kind="tri")
+    nnz, S = {}, {}
+    splu = hmatrix.spla.splu
+    for drop in (0.0, hmatrix.HOperator.PREC_AP_DROP):
+        def count(P, *a, **k):
+            nnz.setdefault(drop, P.nnz)
+            return splu(P, *a, **k)
+        monkeypatch.setattr(hmatrix.spla, "splu", count)
+        monkeypatch.setattr(hmatrix.HOperator, "PREC_AP_DROP", drop)
+        S[drop] = Solver(m, st, verbose=False, method="hmatrix").sweep([20 * GHz]).renormalize()
+    full, thin = nnz.values()
+    print(f"preconditioner entries: {full} -> {thin}")
+    assert thin < 0.8 * full
+    a, b = S.values()
+    assert np.abs(a - b).max() < 1e-5
+
+
 def test_view_planes_show_apertures():
     """view3d draws plane apertures as openings (display mesh area = outline minus aperture)."""
     from shapely.geometry import box as sbox

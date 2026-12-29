@@ -1391,6 +1391,14 @@ reference cases (e.g. coupled lines) before trusting new features.
 - ~~`method="auto"` choosing the FFT~~ done 2026-12-24 (decision 50). (30 GHz iterations and ports solved together: decision 48.)
 - FFT on uneven meshes: the longest edge sets the grid and the near range of the whole board (decision 50). Plane openings in the FFT: their block is dense.
 
+**From 2026-10-16 (large multilayer boards):**
+- **Fix the metal-in-void limitation**: allow a meshed copper sheet on the same level as a plane, inside that plane's
+  opening (an outer-layer pour as a plane, its voids as openings, the RF line meshed in the void). Today even feed
+  ports fail with the sheet close to the plane's level (LIMITATIONS.md). It would let
+  mostly-solid outer pours be meshed as their voids instead of as metal (large-board unknown counts).
+- Signal via through a stack of plane openings with a ground-via cage: model the coax return (today one quasi-static
+  piece with its image in the plane below, D36: series inductance too high, LIMITATIONS.md).
+
 **From 2026-10-14 (internal ports / aperture models, decision 35):**
 - Root cause of the tan d = 0 internal-port error (kernel path for real-axis poles near the gap).
 - Large plane openings (decision 37 open point).

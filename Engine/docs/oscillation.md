@@ -22,8 +22,11 @@ python -m mom25d.oscillation board_osc.json      # -> <out>/oscillation.json, .m
      shielded from each other);
    - **via radiation**: a signal via's vertical current into upstream lines on each layer it passes, times its
      ground-via fence transmission;
+     The other way round too: a downstream line into an upstream signal via (same coupling, by reciprocity);
    - **via cavity**: a signal via's radial parallel-plate wave in each plane-pair cavity it crosses, to upstream
      signal vias, times both fences.
+   The search goes as far as the formulas can still close a loop (`auto_range`), and copper outside the chain can be
+   a victim: see Coverage.
 5. Corners: every frequency x temperature (and part states) given.
 
 | Worst loop gain | Meaning |
@@ -62,11 +65,28 @@ See the docstring of `oscillation.load` for the full schema. Key points:
 - `corners`: `{"f": [...], "t": [...]}` or a list of `{"f", "t", "states", "label"}`.
 - `links`: `[{"label", "href"}]` shown in the viewer's toolbar (e.g. the layout viewer, the DXF).
 
+## Coverage
+
+On by default since 2026-11-25; a board screened before can show more loops, and worse ones, than it did.
+
+- `auto_range` (true): line-line spacing up to where the bound of the coupling is `loop_floor_db` (20 dB) below minus
+  the largest level difference of a chain, `auto_range_len` (50 mm) of coupled length assumed; via radiation at any
+  distance. `false`: `dmax` and `rvia` are the limits, as before.
+- `parallel_cos_far` (0): smallest |cos| of the angle between two lines further apart than `dmax`. Runs that are not
+  parallel (`parallel_cos`) count with their backward coupling at the closest approach only.
+- `victim_vias` (true): signal vias of the chain's nets that the chain does not pass (stubs, test points) are victims,
+  at the level of the nearest point of the chain on that net. Needs the board data.
+- `extra_victims`: other copper as a victim, `[{"layer", "net", "at"}]`, at the level of the part labelled `at`, e.g. a
+  bias line at an amplifier's input. `net` may use the channel's placeholders (`{n}`).
+
+The old search: `"auto_range": false, "victim_vias": false`; lines into vias are still counted. The Markdown report
+lists the ranges used, the off-chain victims and what is not covered.
+
 ## Viewer
 
 `oscillation.html` (self-contained, dark): one map per layer with the copper near the paths, path samples
 coloured by their margin to oscillation (worst loop through the point), signal vias coloured by their worst loop
-as a source, aggressor -> victim arrows of the worst loops; filters by corner, chain and mechanism; a sortable loop
+as a source, aggressor -> victim arrows of the worst loops, a red circle round the worst loop of all corners; filters by corner, chain and mechanism; a sortable loop
 table (click a row to highlight and zoom to it); signal level along each path with the parts marked; thresholds,
 assumptions and the layer parameters.
 
@@ -74,7 +94,7 @@ assumptions and the layer parameters.
 
 - Coupling between different chains (e.g. channels that meet in a combiner) is not counted.
 - Loops across branches of a parallel section ignore the isolation of the splitter / combiner.
-- Bias, control and supply lines, part-internal feedback and package coupling are not modelled.
+- Bias, control and supply lines (unless listed in `extra_victims`), part-internal feedback and package coupling are not modelled.
 - Couplings are worst-phase magnitudes; formulas for bare microstrip overestimate fenced / GCPW lines unless
   `coupling_offset_db` is fitted.
 - The centre-line tracer needs the RF nets as named copper in the ODB++ export; for other sources give the
