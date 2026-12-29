@@ -66,25 +66,29 @@ def test_dense_equals_hmatrix():
 
 
 def test_preconditioner_drops_weak_opening_entries(monkeypatch):
-    """The dense block of an opening goes into the preconditioner thinned out; the solution stays."""
+    """Large openings go into the preconditioner without their weak couplings. At 20 GHz that is enough; at 1 GHz GMRES
+    stalls without them (loops of M keep a false charge) and they are put back. The solution stays."""
     from mom25d import hmatrix
 
     lay, st = _gcpw(0.3, airback=False, L=1.0, feed=4.0)
     m = lay.mesh(0.4 * mm, edge_cell=0.06 * mm, kind="tri")
-    nnz, S = {}, {}
-    splu = hmatrix.spla.splu
-    for drop in (0.0, hmatrix.HOperator.PREC_AP_DROP):
-        def count(P, *a, **k):
-            nnz.setdefault(drop, P.nnz)
-            return splu(P, *a, **k)
-        monkeypatch.setattr(hmatrix.spla, "splu", count)
-        monkeypatch.setattr(hmatrix.HOperator, "PREC_AP_DROP", drop)
-        S[drop] = Solver(m, st, verbose=False, method="hmatrix").sweep([20 * GHz]).renormalize()
-    full, thin = nnz.values()
-    print(f"preconditioner entries: {full} -> {thin}")
-    assert thin < 0.8 * full
-    a, b = S.values()
-    assert np.abs(a - b).max() < 1e-5
+    assert m.n_ap < hmatrix.HOperator.PREC_AP_FULL
+    nnz, splu = [], hmatrix.spla.splu
+    monkeypatch.setattr(hmatrix.spla, "splu", lambda P, *a, **k: (nnz.append(P.nnz), splu(P, *a, **k))[1])
+
+    def currents(f, full):
+        monkeypatch.setattr(hmatrix.HOperator, "PREC_AP_FULL", full)
+        nnz.clear()
+        s = Solver(m, st, verbose=False, method="hmatrix")
+        x = s.solve_currents(f * GHz)
+        return x, list(nnz), s._hop
+
+    for f, tries in ((20, 1), (1, 2)):
+        a, whole, _ = currents(f, 10**6)
+        b, thin, op = currents(f, 0)
+        assert len(whole) == 1 and len(thin) == tries and thin[0] < 0.8 * whole[0]
+        assert np.abs(a - b).max() < 1e-4 * np.abs(a).max()
+        assert (op._ap_whole > 0) == (tries == 2) and (tries == 1 or thin[1] == whole[0])
 
 
 def test_view_planes_show_apertures():

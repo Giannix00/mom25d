@@ -169,7 +169,9 @@ class HOperator:
     PREC_SIZES = 6.0  # plain preconditioner: near entries within this many cell sizes (3: 30x more GMRES its)
     PREC_SIZES_CHARGE = 2.0  # the same for the charge-consistent one (3: 7 instead of 9 its, more fill)
     REUSE = 1.2  # the preconditioner of another frequency is kept up to this ratio of frequencies while it saves time (1: never)
-    PREC_AP_DROP = 1e-3  # aperture M-M entries below this x row max are left out of the preconditioner (3e-2: GMRES stalled)
+    PREC_AP_FULL = 6000  # up to this many unknowns the openings' M-M block goes into the preconditioner whole ...
+    PREC_AP_DROP = 1e-3  # ... above without entries below this x row max (3e-2: GMRES stalled), as long as GMRES then ...
+    PREC_AP_ITS = 300  # ... needs no more steps than this: at low frequency they are missing (loops of M keep a false charge)
 
     def __init__(self, solver, leaf=48, eta=1.0, tol=1e-4, near_factor=3.0, far_factor=10.0,
                  block=32, verbose=True):
@@ -179,6 +181,7 @@ class HOperator:
         self.solver, self.tol, self.verbose = solver, tol, verbose
         self.near_interp = None  # nearinterp.NearInterp: near couplings interpolated over frequency
         self._prec = self._pinfo = None  # preconditioner and where it comes from (solve)
+        self._ap_thin, self._ap_whole = False, 0.0  # weak M-M entries left out of it; up to this frequency [Hz] they are needed
         m = solver.mesh
         st = solver.stack
         via_z = {n: st.level_z(n) for n in m.layer_names + list(getattr(m, "planes", []))}
@@ -740,7 +743,8 @@ class HOperator:
                     Xs = sp.vstack([Xs, sp.csr_matrix((Za.data[keep], (Za.row[keep], Za.col[keep])),
                                                       shape=Za.shape)])
                 Zxx = np.array(Zxx, copy=True)
-                if self.na:     # the aperture M-M block is dense: keep its strong entries only (a dense 8k block
+                self._ap_thin = self.na > self.PREC_AP_FULL and self._freq > self._ap_whole
+                if self._ap_thin:  # the aperture M-M block is dense: keep its strong entries only (a dense 8k block
                     a0 = nx - self.na   # made the sparse LU and the ILU run out of memory, 2026-10-16)
                     Y = Zxx[a0:, a0:]
                     thr = self.PREC_AP_DROP * np.abs(Y).max(axis=1, keepdims=True)
@@ -794,9 +798,26 @@ class HOperator:
         return X[own]
 
     def _solve_with_own(self, B, rtol, maxiter):
+        """solve() with the preconditioner of this frequency; if weak couplings of the openings were left out of it and
+        that shows (PREC_AP_ITS), once more with all of them, and from then on at every frequency up to 1.5 times this one."""
+        prec = self._preconditioner()
+        if self._ap_thin and maxiter > self.PREC_AP_ITS:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", RuntimeWarning)
+                    return self._iterate(B, prec, rtol, self.PREC_AP_ITS)
+            except (RuntimeError, RuntimeWarning):
+                if self.verbose:
+                    print("    GMRES stalled: preconditioner with all couplings of the plane openings", flush=True)
+                self._ap_whole = 1.5 * self._freq
+                self._prec = None
+                prec = self._preconditioner()
+        return self._iterate(B, prec, rtol, maxiter)
+
+    def _iterate(self, B, prec, rtol, maxiter):
         from .blockgmres import block_gmres
 
-        X, prec, its, t, steps, stalled = np.empty_like(B), self._preconditioner(), [], time.time(), 0, False
+        X, its, t, steps, stalled = np.empty_like(B), [], time.time(), 0, False
         for k in range(0, B.shape[1], self.BLOCK):
             b = B[:, k:k + self.BLOCK]
             X[:, k:k + self.BLOCK], res, n = block_gmres(self.matvec, b, prec, rtol, maxiter)
@@ -806,7 +827,7 @@ class HOperator:
             if res.max() > rtol:
                 stalled = True
                 warnings.warn(f"GMRES stopped at residual {res.max():.1e} (target {rtol:g}) after {n.max()} iterations: "
-                              f"accepted (operator tolerance {self.tol:g})", RuntimeWarning, stacklevel=3)
+                              f"accepted (operator tolerance {self.tol:g})", RuntimeWarning, stacklevel=4)
             its += [int(i) for i in n]
             steps += int(n.max())
             if self.verbose:
