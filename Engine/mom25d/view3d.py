@@ -259,7 +259,7 @@ class Scene:
         lev = {k: n for n, k in st.metals.items()}
         lev.update({k: n for n, k in st.planes.items()})
         for k in range(len(st.layers) + 1):
-            if k in lev or k == 0:
+            if k in lev or (k == 0 and st.bottom == "gnd"):
                 n = lev.get(k, "gnd")
                 rows.append(dict(kind="plane" if (n in st.planes or n == "gnd") else "cu", name=n,
                                  z=round(self.zd(float(st.z[k])), 4),

@@ -136,6 +136,11 @@ def current_at_quad(mesh, x):
     return K, qp, TRI7_W[None, :] * mesh.area[:, None]
 
 
+def _need_ground(st):
+    if st.bottom != "gnd":
+        raise ValueError("field maps need a ground plane (Stackup(bottom='gnd'))")
+
+
 def _segments(solver):
     """Via segments: (xy (n, 2), radius (n,), z_bottom, z_top) [m]."""
     m, st = solver.mesh, solver.stack
@@ -195,6 +200,7 @@ def plane_currents(solver, x, freq, grid, planes=None, kernel_radius=5e-3, per_f
     if getattr(solver, "box", None) is not None:
         raise NotImplementedError("plane_currents: open-lateral fields only, not inside a shielding box")
     m, st = solver.mesh, solver.stack.at(freq)
+    _need_ground(st)
     planes = list(st.planes) if planes is None else list(planes)
     fg, sl = _extended(grid, m)
     K, qp, qw = current_at_quad(m, x)
@@ -337,6 +343,7 @@ def efield(solver, x, freq, grid, z, greens=None):
     if getattr(solver, "box", None) is not None:
         raise NotImplementedError("efield: open-lateral fields only, not inside a shielding box")
     m, st = solver.mesh, solver.stack.at(freq)
+    _need_ground(st)
     g = greens or solver.greens(freq)
     if not hasattr(g, "_sub") and not hasattr(g, "_tl"):  # single slab: tabulate the layered form
         from .layered import make_greens

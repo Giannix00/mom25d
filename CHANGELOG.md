@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **New: `Stackup(bottom="air")`**, no ground plane below the stack (decision 89). The ground is then a meshed metal level like any other, as on a
+  chip with its ground plane in a lower metal. All solver methods, full-wave vias and thick metal. What needs the level "gnd" (feed-line ports,
+  vias to it, field maps, a shielding box) raises an error. Tests: `test_open_bottom.py`.
 - **New: via ports between two metal levels** (decision 88): `lay.add_via_port("P1", via)` for a via that ends on metal at both ends, `at=` chooses the end. On a chip the ground
   is often a plane in a lower metal.
 - **Fix: `LayeredGreens` stopped with "`y` must contain only finite values"** for two metal levels far apart in a stack with a thin layer

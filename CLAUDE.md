@@ -126,6 +126,7 @@ Bare module names are in `Engine/mom25d/`.
 | `Engine/tests/test_odb.py` | synthetic inch-unit ODB++ tree (incl. out-of-order surface hole) + solve |
 | `Engine/tests/test_multilayer.py` | layered kernels vs slab / images, split substrate, stripline vs Cohn, via segments, top->inner transition vs openEMS (~45 s) |
 | `Engine/tests/data/ref_multilayer_openems.py` | openEMS script for `transition_openems.txt` (~10 min) |
+| `Engine/tests/test_open_bottom.py` | no ground plane (decision 89): stack upside down, distant ground plane, meshed plane vs solid one, H-matrix / FFT vs dense, thick rough copper with dispersion, what is refused (~30 s) |
 | `Engine/tests/test_thin_layers.py` | stacks a few um thick: levels far apart beside a thin layer, number of wavenumbers at 1 GHz (~5 s) |
 | `Engine/tests/test_planes.py` | inner PEC planes: sections vs separate stacks, parallel-plate via impedance, top -> via through L2 -> stripline with / without stitching (~40 s) |
 | `Engine/tests/data/ref_plane_openems.py` | openEMS script for `plane_openems.txt` / `plane_stitch_openems.txt` (`SIM_DIR=` local tmp) |
@@ -1223,6 +1224,13 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     also be a metal level the via ends on (default without a plane at either end: the via's `bottom`). Same port vector as decision 86, on the segment that ends there; at the upper end the same gap with the voltage counted the other way (S to 1e-9).
     - Thick metal: with the twin sheet towards the via, the last segment runs between the two sheets of one conductor and a gap in it is shorted by the side walls. The port then takes the segment that ends on the twin.
     - No `hole=` there: the opening in a metal level is meshed copper, its capacitance is in the model anyway.
+89. **Stacks without a ground plane** (2026-12-29, `Stackup(bottom="air")`, tests `test_open_bottom.py`). The transmission lines end in the admittance
+    of air at z = 0 instead of a short (`LayeredGreens._tl`), the full-wave vias in i = -w / u0 (`SectionKernels._solve`).
+    - No image below: `via_sections` returns -inf as the bottom of the section, `via_impedance` and `wall_impedance` leave the image out. New code that takes a height from `via_sections` must allow for it. `Stackup.at` and
+      `section_stack` hand `bottom` on: every other place that builds a Stackup from a Stackup has to as well.
+    - Strong checks, use them after changes: the stack upside down gives the same S (3e-10 at 1 GHz, 3e-11 at 60 GHz with full-wave vias; below 1e-6 with thick rough copper and causal dispersion), and a ground plane 5 mm below
+      changes S by 1e-4 (60 GHz, 100 um between the levels). FFT and H-matrix against dense: 5e-6 / 1e-5 at 60 GHz, 3e-8 / 1.5e-4 at 1 GHz.
+    - Refused: feed-line ports (their voltage is taken to a plane), vias and via-port holes to "gnd", planes, a cover, field maps, a shielding box.
 
 
 ## Validation baseline (keep these numbers when changing things)
@@ -1360,9 +1368,8 @@ reference cases (e.g. coupled lines) before trusting new features.
   print it need `method="dense"`).
 
 **Proposed 2026-10-05 (from the first DXF board model):**
-- `Stackup(bottom="air")`: an open bottom section (mirror of the top one),
-  so boards with microstrip on both outer layers need no dummy ground and
-  the lower outer layer's ports get a valid line voltage.
+- ~~`Stackup(bottom="air")`: an open bottom section~~ done 2026-12-29 (decision 89) for models with internal ports. Open: feed-line ports without
+  a ground plane, and planes together with an open bottom (boards with microstrip on both outer layers still need a dummy ground).
 - ~~Copper thickness~~ done 2026-10-05 (decision 30, two sheets + walls).
   Possible next: N sheets, a cheaper effective-width option (Hammerstad dW)
   for large boards.
