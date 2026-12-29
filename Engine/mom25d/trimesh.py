@@ -449,6 +449,8 @@ def triangulate_layout(layout, max_cell, edge_cell=None, min_angle=20.0, max_asp
         tris.append(T + off)
         tl.append(np.full(len(T), li))
         off += len(N)
+    if not nodes:  # no copper at all (e.g. only plane openings and vias, decision 91)
+        return np.zeros((0, 2)), np.zeros((0, 3), int), np.zeros(0, int), [], cuts
     return (np.concatenate(nodes), np.concatenate(tris), np.concatenate(tl), names, cuts)
 
 

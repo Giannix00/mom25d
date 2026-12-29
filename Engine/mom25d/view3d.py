@@ -132,8 +132,12 @@ class Scene:
         self.zref = st.level_z(ref) if ref else 0.0
         if outline is None and getattr(solver, "box", None) is not None:
             outline = box(*solver.box)
+        # copper, vias and openings (a line in an opening is not meshed, decision 91)
+        pts = np.vstack([np.reshape(m.nodes, (-1, 2))] + [g["mesh"].nodes for g in getattr(m, "ap_groups", [])]
+                        + [np.reshape(v.xy, (1, 2)) for v in m.vias])
+        self.xy = np.array([pts.min(0), pts.max(0)])
         if outline is None:
-            (x0, y0), (x1, y1) = m.nodes.min(0), m.nodes.max(0)
+            (x0, y0), (x1, y1) = self.xy
             outline = box(x0 - 0.5 * MM, y0 - 0.5 * MM, x1 + 0.5 * MM, y1 + 0.5 * MM)
         import shapely.affinity
 
@@ -246,7 +250,12 @@ class Scene:
                 self.ports.append(dict(name=ip["name"], layer=at, z=self.zd(st.level_z(at)),
                                        a=[round((x - e) / MM, 4), round(y / MM, 4)], b=[round((x + e) / MM, 4), round(y / MM, 4)],
                                        ref=[round(x / MM, 4), round(y / MM, 4)], w=round(2 * e / MM, 4)))
+            elif ip["kind"] == "slot":  # across a plane opening
+                self.ports.append(self._slot(ip))
         self.parts = []
+        for q in getattr(m.layout, "slot_lumped", []):
+            val = solver.values.get(q["name"], q["value"]) if hasattr(solver, "values") else q["value"]
+            self.parts.append(dict(self._slot(q), value="open" if val is None else str(val)))
         for q in getattr(m.layout, "lumped", []):
             val = solver.values.get(q.name, q.value) if hasattr(solver, "values") else q.value
             self.parts.append(dict(name=q.name, layer=q.layer, z=self.zd(st.level_z(q.layer)),
@@ -279,6 +288,12 @@ class Scene:
             self.box = dict(xy=[round(c / MM, 4) for c in solver.box], z0=zs_all[0], z1=zs_all[-1],
                             top=st.top)
 
+    def _slot(self, q):
+        """Port / part entry of a slot port or slot component: a bar from a to b."""
+        a, b = (np.round(np.asarray(q[k]) / MM, 4).tolist() for k in ("a", "b"))
+        return dict(name=q["name"], layer=q["plane"], z=self.zd(self.st.level_z(q["plane"])), a=a, b=b,
+                    ref=np.round(np.add(a, b) / 2, 4).tolist(), w=round(float(np.hypot(*np.subtract(b, a))), 4))
+
     def zd(self, z):
         return round(self.sgn * (z - self.zref) / MM, 6)
 
@@ -295,7 +310,7 @@ class Scene:
 
     def _xy_bounds(self):
         x0, y0, x1, y1 = self.outline.bounds
-        (a0, b0), (a1, b1) = self.m.nodes.min(0) / MM, self.m.nodes.max(0) / MM
+        (a0, b0), (a1, b1) = self.xy / MM
         return min(x0, a0), max(x1, a1), min(y0, b0), max(y1, b1)
 
     def common(self, title, subtitle, notes, focus, port_notes, part_notes):

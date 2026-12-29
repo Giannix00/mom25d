@@ -339,6 +339,7 @@ class Layout:
     thick: dict = field(default_factory=dict)  # thick-metal layers: {layer: twin level}
     thick_t: dict = field(default_factory=dict)  # their copper thickness [m], where given
     internal_ports: list = field(default_factory=list)  # gap / via ports: dict(kind, name, z_ref, ...)
+    slot_lumped: list = field(default_factory=list)  # components across plane openings: dict(name, plane, a, b, value)
     apertures: list = field(default_factory=list)  # (lower plane, upper plane, geometry [m], max_cell, edge_cell)
     box: tuple = None  # shielding box (x0, y0, x1, y1) [m], see add_box
 
@@ -508,6 +509,38 @@ class Layout:
             raise ValueError(f"name {name!r} already used")
         self.internal_ports.append(dict(kind="box", name=name, at=(float(at[0]), float(at[1])), width=float(width),
                                         layer=layer, z_ref=float(z_ref), deembed=bool(deembed)))
+        return self
+
+    def add_slot_port(self, name, a, b, plane, z_ref=50.0, width=0.0):
+        """Internal port across a plane opening (aperture, `add_aperture`): a current source in parallel with
+        z_ref driving current from point a to point b (x, y) [m] along the straight path a -> b, port voltage
+        V = V(b) - V(a) = -integral of E along the path. The path may start and end on copper (plane or a copper
+        island left in the opening, i.e. a hole of the aperture region): only its part across the opening
+        counts. E.g. a from the plane across the slot to b on a line that is an island of the opening (a line in
+        a void of an outer-layer pour modelled as a plane): the dual of a gap port (decision 91). `width` [m]
+        spreads the source current evenly over that width across the path (a strap like a gap port's bridge;
+        0: a filament, whose inductance depends on the mesh)."""
+        names = ([q.name for q in self.lumped] + [q.name for q in self.ports] + [q["name"] for q in self.internal_ports]
+                 + [q["name"] for q in self.slot_lumped])
+        if name in names:
+            raise ValueError(f"name {name!r} already used")
+        self.internal_ports.append(dict(kind="slot", name=name, plane=plane, a=tuple(map(float, a)),
+                                        b=tuple(map(float, b)), z_ref=float(z_ref), width=float(width)))
+        self._touch()
+        return self
+
+    def add_slot_lumped(self, name, a, b, plane, value, width=0.0):
+        """Two-terminal component (value as for add_lumped: ohm, or e.g. "R 100", "C 1.5p", "L 2.2n") across a plane
+        opening along the straight path a -> b, like add_slot_port: between a copper island of the opening and the
+        plane, or between two islands (e.g. a 0201 between two line islands in a void). The dual of a lumped gap:
+        a current V / Z flows across the path (decision 91). `width` as in add_slot_port."""
+        names = ([q.name for q in self.lumped] + [q.name for q in self.ports] + [q["name"] for q in self.internal_ports]
+                 + [q["name"] for q in self.slot_lumped])
+        if name in names:
+            raise ValueError(f"name {name!r} already used")
+        self.slot_lumped.append(dict(name=name, plane=plane, a=tuple(map(float, a)), b=tuple(map(float, b)),
+                                     value=value, width=float(width)))
+        self._touch()
         return self
 
     def add_component(self, model, gaps):
@@ -762,6 +795,8 @@ class Layout:
             m = Mesh.from_layout_tri(self, max_cell, edge_cell, min_angle, max_aspect, size=size, edge_growth=edge_growth)
             m.morphed = False
         elif kind == "grid":
+            if not self.layer_names():
+                raise ValueError("no copper to mesh (only plane openings and vias): use kind='tri'")
             m = Mesh.from_layout(self, max_cell, edge_cell, snap, edge_growth)
         else:
             raise ValueError("kind must be 'grid' or 'tri'")
@@ -811,8 +846,10 @@ class Mesh:
         if self.box is not None:
             self._snap_to_box(box_snap)
         self.edge_growth, drawn = edge_growth, self.nodes
-        self.nodes = grow_edges(drawn, self.tris, self.tri_layer, layout, max(box_snap, 1e-6 * np.ptp(drawn, 0).max()), edge_growth)
-        self.edge_shift = 1.001 * np.sqrt(((self.nodes - drawn) ** 2).sum(1).max())  # farthest node move
+        self.edge_shift = 0.0  # farthest node move
+        if len(drawn):  # no copper at all: only plane openings and vias (decision 91)
+            self.nodes = grow_edges(drawn, self.tris, self.tri_layer, layout, max(box_snap, 1e-6 * np.ptp(drawn, 0).max()), edge_growth)
+            self.edge_shift = 1.001 * np.sqrt(((self.nodes - drawn) ** 2).sum(1).max())
         self._thicken(dict(getattr(layout, "thick", {}) or {}))
         self._geometry()
         self._rwg()
@@ -1353,6 +1390,8 @@ class Mesh:
                     raise ValueError(f"box port {ip['name']}: no copper of layer {ip['layer']!r} reaches the wall there")
                 on = np.nonzero(on)[0]
                 out[on, k] = self.edge_len[on]
+            elif ip["kind"] == "slot":
+                out[:, k] = self.slot_vector(ip)
             else:
                 b = getattr(self, "barrels", None)  # split_barrels: position of the port's via among the filaments
                 iv = ip["via"] if b is None else [g for g, _, _ in b].index(ip["via"])
@@ -1374,6 +1413,54 @@ class Mesh:
                 if len(seg) != 1:
                     raise ValueError(f"via port {ip['name']}: no via segment ending on {at!r}")
                 out[self.n_basis + seg[0][0], k] = seg[0][1]  # segment currents count down; the port's flows into the plane
+        return out
+
+    def slot_vector(self, ip):
+        """(N_unknowns,) vector c of a slot port (Layout.add_slot_port) in the aperture rows of its plane:
+        c_n = integral over the path a -> b of f_n . (t x z), f_n the aperture RWG functions, t the path
+        direction. With the aperture unknowns m (M on the upper side, E_t = z x M): port voltage
+        V = V(b) - V(a) = -c . m; a current I driven a -> b across the opening (a sheet current on the closure,
+        H_up - H_dn = J_s x z) adds I c to the right-hand side of the H-continuity rows.
+        Exact on every triangle: a loop of m round a node of the opening then has no voltage across it. With a
+        sampled integral it had, which put a false capacitance in series with the port (decision 91)."""
+        groups = [g for g in getattr(self, "ap_groups", []) if ip["plane"] in g["planes"]]
+        if not groups:
+            raise ValueError(f"slot port {ip['name']}: plane {ip['plane']!r} has no aperture")
+        a, b = np.asarray(ip["a"], float), np.asarray(ip["b"], float)
+        L = np.linalg.norm(b - a)
+        if not L > 0:
+            raise ValueError(f"slot port {ip['name']}: a and b are the same point")
+        t = (b - a) / L
+        tz = np.array([t[1], -t[0]])  # t x z
+        wd = float(ip.get("width") or 0.0)
+        nw = 1 if wd <= 0 else 9  # parallel paths across the width, equal shares of the current
+        offs = np.zeros(1) if nw == 1 else (np.arange(nw) + 0.5) / nw * wd - wd / 2
+        out = np.zeros(self.n_unknowns)
+        hit = 0.0
+        for g in groups:
+            am = g["mesh"]
+            V, bas = am.verts, am.tri_basis  # (nt, 3, 2)
+            cA = am.tri_sign * np.where(bas >= 0, am.edge_len[np.maximum(bas, 0)], 0.0) / (2 * am.area[:, None])
+            v0, e1, e2 = V[:, 0], V[:, 1] - V[:, 0], V[:, 2] - V[:, 0]
+            det = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
+            for o in offs + 1.234e-7 * L:  # beside the drawn path, so that it does not run along mesh edges
+                d = a + o * tz - v0
+                # barycentric coordinates along the path: p + q s, s = 0 (a) .. 1 (b)
+                p1, q1 = ((w[..., 0] * e2[:, 1] - w[..., 1] * e2[:, 0]) / det for w in (d, b - a))
+                p2, q2 = ((e1[:, 0] * w[..., 1] - e1[:, 1] * w[..., 0]) / det for w in (d, b - a))
+                P, Q = np.stack([1 - p1 - p2, p1, p2], 1), np.stack([-q1 - q2, q1, q2], 1)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    s0 = -P / Q
+                lo = np.where(Q > 0, s0, np.where((Q == 0) & (P < 0), np.inf, -np.inf)).max(1).clip(0.0)
+                hi = np.where(Q < 0, s0, np.inf).min(1).clip(None, 1.0)
+                k = np.nonzero(hi > lo)[0]
+                mid = a + o * tz + 0.5 * (lo[k] + hi[k])[:, None] * (b - a)  # f is linear: its value in the middle is the mean
+                f = cA[k] * ((mid[:, None] - V[k]) @ tz) * (L / nw * (hi[k] - lo[k]))[:, None]
+                on = bas[k] >= 0
+                np.add.at(out, g["off"] + bas[k][on], f[on])
+                hit += (hi[k] - lo[k]).sum()
+        if not hit:
+            raise ValueError(f"slot port {ip['name']}: its path a -> b does not cross the opening of {ip['plane']!r}")
         return out
 
     def lumped_vectors(self):

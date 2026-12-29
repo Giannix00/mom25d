@@ -1084,11 +1084,22 @@ class Solver:
             col = {k: len(names) + i for i, k in enumerate(extra)}
             self.iport_index = [names.index(ip["name"]) if ip["kind"] == "gap" else col[k]
                                 for k, ip in enumerate(self.iports)]
+        # components across plane openings (Layout.add_slot_lumped): columns after everything else
+        self.slot_lumped = list(getattr(mesh.layout, "slot_lumped", []))
+        self.slot_index = []
+        if self.slot_lumped:
+            V = np.stack([mesh.slot_vector(q) for q in self.slot_lumped], 1)
+            n0 = 0 if self.Lm is None else self.Lm.shape[1]
+            self.Lm = V if self.Lm is None else np.hstack([self.Lm, V])
+            self.slot_index = list(range(n0, n0 + len(self.slot_lumped)))
         self.values = {}  # per-sweep overrides of lumped values
         if method not in ("auto", "dense", "hmatrix", "pfft"):
             raise ValueError("method must be 'auto', 'dense', 'hmatrix' or 'pfft'")
         if method == "auto":
-            method = self._auto_method(mesh)
+            method = "dense" if mesh.n_basis == 0 else self._auto_method(mesh)
+        if method in ("hmatrix", "pfft") and mesh.n_basis == 0:
+            raise ValueError(f"method={method!r} needs meshed copper; this model has only vias and plane openings "
+                             "(their block is dense anyway): use method='dense'")
         self.method = method
         self._hop = None
         self._adaptive = False  # in an adaptive sweep
@@ -1096,7 +1107,9 @@ class Solver:
         self._box_plan = None  # BoxInterp of the adaptive sweep going on
         self._gap_c = None  # capacitance of the box ports' gaps, on first use
         self.z0_fixed = None if z0 is None else np.asarray(z0, float)
-        v = np.vstack([mesh.nodes] + [np.reshape(q.xy, (1, 2)) for q in mesh.vias])  # vias between planes may stand beside all copper
+        # vias between planes and openings may lie beside all copper
+        v = np.vstack([np.reshape(mesh.nodes, (-1, 2))] + [g["mesh"].nodes for g in getattr(mesh, "ap_groups", [])]
+                      + [np.reshape(q.xy, (1, 2)) for q in mesh.vias])
         self.rho_max = 1.02 * np.hypot(*(v.max(0) - v.min(0)))
         if self.box is not None:  # images: up to the box diagonal plus a cell
             self.rho_max = 1.1 * np.hypot(self.box[2] - self.box[0], self.box[3] - self.box[1])
@@ -1386,6 +1399,7 @@ class Solver:
     FFT_NEAR = 0.06  # ... at most this share of the triangle pairs at FFT_N, growing with the unknowns (12 % at 6000)
     HMATRIX_N = 7000  # ... FFT or H-matrix solver above this many in any case
     AUTO_NEAR = 0.15  # "auto": H-matrix instead of FFT when more than this share of the triangle pairs is near for the FFT
+    SLOT_SIGN = -1.0  # load of a slot port's z_ref in the H-continuity rows (decision 91)
 
     def lumped_impedance(self, freq):
         """D: (n_lumped x n_lumped) impedance of the components across the
@@ -1397,7 +1411,8 @@ class Solver:
         names = [q.name for q in self.lumped]
         used = set()
         for ip, c in zip(self.iports, self.iport_index):  # internal ports: terminated in z_ref
-            D[c, c] = ip["z_ref"]
+            # slot ports (decision 91): z_ref in parallel, a load -c c^T m / z_ref in the H-continuity rows
+            D[c, c] = self.SLOT_SIGN / ip["z_ref"] if ip["kind"] == "slot" else ip["z_ref"]
             used.add(c)
         for model, gaps in self.components:
             ix = [names.index(n) for n in gaps]
@@ -1410,6 +1425,11 @@ class Solver:
             if isinstance(v, str):
                 v = parse(v)
             D[k, k] = self.OPEN if v is None else as_value(v).z(freq)
+        for q, c in zip(getattr(self, "slot_lumped", []), getattr(self, "slot_index", [])):
+            v = self.values.get(q["name"], q["value"])
+            if isinstance(v, str):
+                v = parse(v)
+            D[c, c] = 0.0 if v is None else self.SLOT_SIGN / as_value(v).z(freq)  # open: no load
         return D
 
     def _load_lumped(self, Xe, Xi, freq):
@@ -2011,6 +2031,11 @@ class Solver:
             cur = gap_currents - 2j * np.pi * f * self._gap_capacitance()[:, None] * V
             Acoef[npt:] = (V + zi[:, None] * cur) / (2 * zi[:, None])  # current-normalized: a / sqrt(z)
             Bcoef[npt:] = -(V - zi[:, None] * cur) / (2 * zi[:, None])  # -b / sqrt(z)
+            for k in [k for k, ip in enumerate(self.iports) if ip["kind"] == "slot"]:
+                # source I_s = 1 A with z_ref in parallel, V = -(port vector . m) = -gap_currents (decision 91):
+                # a / sqrt(z) = I_s / 2, -b / sqrt(z) = I_s / 2 - V / z
+                Acoef[npt + k] = Vs[k] / 2
+                Bcoef[npt + k] = Vs[k] / 2 + gap_currents[k] / zi[k]
             zl[npt:] = zi
         SI = -Bcoef @ np.linalg.inv(Acoef)  # S for current-normalized waves
         if npt and self.z0_fixed is None:

@@ -44,6 +44,14 @@ currents equal the physical ones):
   quasi-static Biot-Savart with images in the section's planes (the via
   convention of solver.via_impedance).
 
+Copper inside an opening (decision 91): leave it out of the aperture region
+(a hole) and do not mesh it. The closure of the whole level is PEC on both
+sides, M lives in the slots only, and an island's potential is the
+circulating M around it (the harmonic RWG mode of the hole). Ports and parts
+across the opening are slot ports / slot lumped components (Layout.add_slot_port,
+add_slot_lumped): currents driven along a path across the slot, i.e. right-hand
+sides of the H-continuity rows (mesh.Mesh.slot_vector).
+
 Thick plane (two planes lo / hi at the faces of a foil, same aperture in
 both): NOT supported yet. The first attempt shared one M between the faces
 (thin slot with PEC walls: Ampere across it, dH_t/dz = jw eps M, adds
