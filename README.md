@@ -33,7 +33,8 @@ Python module, or CAD input), `analysis/` (scripts) and `results/`
 ```bash
 cd mom25d/Engine
 pip install -e '.[fast]'           # numpy / scipy / matplotlib (+ numba); extras odb, tri, dxf
-python -m pytest                   # ~4 min validation suite
+python -m pytest                   # validation suite, ~20 min on 8 threads
+python -m pytest -m "not slow"     # ~5 min without the slowest tests; GitHub runs these on every pull request
 cd ..
 python Models/notch_filter/analysis/vs_openems.py
 python Models/stepped_impedance_lpf/analysis/sweep.py
