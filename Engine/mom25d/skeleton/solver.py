@@ -102,8 +102,11 @@ def _scaled_stack(stack, scale):
         return stack
     layers = [Dielectric(d.t / scale, d.eps_r, d.tand) for d in stack.layers]
     sigma = None if stack.sigma is None else stack.sigma * scale
+    rough = stack.roughness
+    if rough:  # Rz, or (radius of the spheres, area ratio)
+        rough = (rough[0] / scale, rough[1]) if np.ndim(rough) else rough / scale
     return Stackup(layers, dict(stack.metals), stack.top, sigma, stack.t / scale, stack.ground_loss,
-                   dict(stack.planes) if stack.planes else None, stack.bottom)
+                   dict(stack.planes) if stack.planes else None, rough, stack.bottom)
 
 
 class SkeletonSolver:
@@ -128,7 +131,7 @@ class SkeletonSolver:
         self._check(mesh)
         if not 0 < tol < 1 or not (threads is None or threads >= 1):
             raise ValueError(f"tol = {tol} must lie between 0 and 1, threads = {threads} be at least 1")
-        stack_at = stack if callable(stack) else lambda freq: stack
+        stack_at = stack if callable(stack) else stack.at  # with the permittivities of the frequency
         self.mesh = mesh = self._prepared(mesh, stack_at(1e9))
         self.ports = self._layout_ports(mesh) if ports is None else list(ports)
         if not self.ports:
@@ -147,8 +150,8 @@ class SkeletonSolver:
 
         if impedance is None:
             def impedance(freq):
-                z = stack_at(freq).surface_impedance(freq)
-                return np.full(len(mesh.layer_names), z, complex), z
+                now = stack_at(freq)  # the via walls are smooth
+                return np.full(len(mesh.layer_names), now.surface_impedance(freq), complex), now.surface_impedance(freq, rough=False)
         self._impedance = lambda freq: impedance(freq / scale)
         mesh = _scaled_mesh(mesh, scale)
         some_stack = _scaled_stack(stack_at(1e9), scale)
@@ -194,12 +197,15 @@ class SkeletonSolver:
 
     @staticmethod
     def _layout_ports(mesh):
-        """The via ports of the layout: a gap at the lower end of the via, port current flowing down."""
+        """The via ports of the layout: a gap at the end `at` of the via, port current flowing from the barrel into it: down at
+        the lower end, up at the upper one."""
         ports = []
         for port in getattr(mesh.layout, "internal_ports", []):
-            end = mesh.vias[port["via"]].bottom
-            segments = [i for i, s in enumerate(mesh.via_segments) if s["via"] == port["via"] and s["bottom"] == end]
-            ports.append(PortSource(port["name"], port["z_ref"], segments, 1, []))
+            found = [(i, sign) for i, s in enumerate(mesh.via_segments) if s["via"] == port["via"]
+                     for end, sign in (("bottom", 1), ("top", -1)) if s[end] == port["at"]]
+            if len(found) != 1:
+                raise ValueError(f"via port {port['name']}: no via segment ending on {port['at']!r}")
+            ports.append(PortSource(port["name"], port["z_ref"], [found[0][0]], found[0][1], []))
         return ports
 
     def _sources(self, extra):

@@ -344,6 +344,28 @@ def test_layout_of_a_chip(order):
     assert abs(S - full.sweep([60 * GHz]).S).max() < 1e-2
 
 
+@pytest.mark.parametrize("roughness", [None, 3e-6, (0.2e-6, 5.0)])
+def test_dispersion_roughness_and_port_ends(roughness):
+    """A board, solved at a reduced scale: permittivity that changes with frequency, rough foils, and a port at the upper end of its via."""
+    stack = Stackup([Dielectric(0.3 * mm, 3.6, 0.02, f_ref=1 * GHz), Dielectric(0.2 * mm, 3.6, 0.02, f_ref=1 * GHz)], {"low": 1, "top": 2},
+                    sigma=5e7, roughness=roughness)
+    layout = Layout()
+    layout.add_rect(0, -0.3 * mm, 10 * mm, 0.3 * mm)
+    layout.add_rect(-0.5 * mm, -1 * mm, 10.5 * mm, 1 * mm, layer="low")
+    for name, x, at in (("P1", 0.3, "low"), ("P2", 9.7, "top")):
+        layout.add_via_port(name, layout.add_via(x * mm, 0, 0.2 * mm, pad=0.25 * mm, bottom="low"), at=at)
+    mesh = layout.mesh(0.25 * mm, edge_cell=0.05 * mm, kind="tri")
+    freqs = [2 * GHz, 15 * GHz]
+    plain = Stackup([Dielectric(d.t, d.eps_r, d.tand) for d in stack.layers], stack.metals, sigma=5e7)
+    with pytest.warns(UserWarning, match="quasi-static vias"):
+        S, S0 = (SkeletonSolver(mesh, st).solve(freqs)[0] for st in (stack, plain))
+    dense, dense0 = (Solver(mesh, st, vias="quasi-static", method="dense", verbose=False).sweep(freqs).S for st in (stack, plain))
+    assert abs(S - dense).max() < 0.02  # the cells differ, as in test_board_with_via_ports
+    change = abs(dense - dense0)[1].max()
+    assert change > 0.03
+    assert abs((S - S0) - (dense - dense0)).max() < 0.03 * change  # that difference cancels here
+
+
 def test_inner_plane():
     """Via ports between a line and a plane inside the stack."""
     layout = Layout()

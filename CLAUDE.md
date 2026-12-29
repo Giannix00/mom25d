@@ -1264,6 +1264,11 @@ Units are SI (metres, Hz); `mm`, `GHz` helpers exported. Time convention e^{jωt
     - Traps: numba does not notice changes in functions imported from another file, so delete `skeleton/__pycache__` after editing `linalg.py`; a
       first call compiles for one to four minutes; the run that compiles is not bit-identical to later ones (1e-6 in Y), so tests must not compare
       box sizes.
+    - **On the current solver** (2026-12-29): `Dielectric(f_ref=)`, `Stackup(roughness=)` and `add_via_port(at=)` reach it too (test `test_dispersion_roughness_and_port_ends`); before, dispersion was ignored, a rescaled
+      board got `bottom` as its roughness, and a port at the upper end of a via had the wrong sign. A new field of `Stackup` has to be passed on in `_scaled_stack`. A port's `hole=` is refused (antipad frill).
+    - Against the FFT and dense solvers of the same day, `skeleton_bench.py` lines, 8 threads of a laptop, 102 GHz, s per frequency skeleton / FFT / dense: 2 lines (N 1854) 0.04 / 3.2 / 1.8; 8 lines (N 6549) 0.32 / 19 / 17; 32 lines
+      (N 24 411) 2.5 / 312 / -, 3.8 against 28.9 GB (that FFT run nearly filled the memory). Sweep of 200 frequencies, 8 lines: 4.1 s, FFT with `adaptive=1e-3` 321 s; largest |dS| 1e-4 at 1 GHz, 3e-3 at 100 GHz, 8e-3 at 200 GHz.
+    - Not for boards although 3-4 times faster than the FFT there: line pair in a stitched pour, 20 / 60 mm, |dS| to full-wave vias 0.07 / 0.15 at 20 GHz.
 
 
 ## Validation baseline (keep these numbers when changing things)

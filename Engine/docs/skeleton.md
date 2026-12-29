@@ -154,7 +154,8 @@ two Xeon Platinum 8360Y (Ice Lake, 72 cores) at a fixed 2.4 GHz. In core
 seconds, one frequency costs 0.14, 1.1, 7 and 40. `Solver` ran with
 `method="dense"` and `vias="quasi-static"`. Its FFT method is no help here (57 s
 for 8 lines): the sheets lie so close together that almost half of all couplings
-are near ones.
+are near ones. With the solver of 2026-12-29 on a laptop (8 threads) it is 19 s
+against 0.32 s for 8 lines, and 312 s against 2.5 s for 32.
 
 An inductor (`Models/onchip_inductor`) takes 4 s with two threads of a laptop
 for 600 frequencies, about 10 of them solved.
